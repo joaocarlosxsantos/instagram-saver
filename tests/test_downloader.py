@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from unittest.mock import MagicMock
 import subprocess
@@ -8,9 +9,36 @@ from instasaver.downloader import (
     build_ytdlp_cmd,
     download_one,
     process_urls,
+    resolve_ffmpeg,
     write_report,
 )
 from instasaver.urls import ParsedUrl
+
+
+class TestFfmpegResolution:
+    def test_resolve_ffmpeg_prefers_which(self, tmp_path: Path):
+        winget_dir = tmp_path / "Microsoft" / "WinGet" / "Links"
+        winget_dir.mkdir(parents=True)
+        (winget_dir / "ffmpeg.exe").write_bytes(b"exe")
+
+        found = resolve_ffmpeg(
+            which_fn=lambda name: r"C:\custom\ffmpeg.exe" if name == "ffmpeg" else None,
+            localappdata=str(tmp_path),
+        )
+        assert found == r"C:\custom\ffmpeg.exe"
+
+    def test_resolve_ffmpeg_falls_back_to_winget_links(self, tmp_path: Path):
+        winget_dir = tmp_path / "Microsoft" / "WinGet" / "Links"
+        winget_dir.mkdir(parents=True)
+        winget_ffmpeg = winget_dir / "ffmpeg.exe"
+        winget_ffmpeg.write_bytes(b"exe")
+
+        found = resolve_ffmpeg(which_fn=lambda _name: None, localappdata=str(tmp_path))
+        assert found == str(winget_ffmpeg)
+
+    def test_resolve_ffmpeg_returns_none_when_missing(self, tmp_path: Path):
+        found = resolve_ffmpeg(which_fn=lambda _name: None, localappdata=str(tmp_path))
+        assert found is None
 
 
 class TestCommandBuilders:
@@ -133,6 +161,83 @@ class TestCommandBuilders:
         assert item1_path == output_dir / "Dg05EApnySs_01.mp4"
         assert item2_path == output_dir / "Dg05EApnySs_02.mp4"
 
+    def test_gallery_dl_with_ffmpeg_configures_dash_merge_options(self, tmp_path: Path):
+        from gallery_dl import config, option
+
+        ffmpeg_exe = r"C:\WinGet\Links\ffmpeg.exe"
+        cmd = build_gallery_dl_cmd(
+            "https://www.instagram.com/reel/XYZ999/",
+            tmp_path / "downloads",
+            None,
+            ffmpeg_path=ffmpeg_exe,
+        )
+
+        assert "extractor.instagram.videos=true" in cmd
+        assert "downloader.ytdl.format=bv*+ba/b" in cmd
+        raw_arg = next(arg for arg in cmd if arg.startswith("downloader.ytdl.raw-options="))
+        raw_opts = json.loads(raw_arg.split("=", 1)[1])
+        assert raw_opts == {
+            "ffmpeg_location": ffmpeg_exe,
+            "merge_output_format": "mp4",
+            "keepvideo": False,
+        }
+
+        parser = option.build_parser()
+        args = parser.parse_args(cmd[1:])
+        config.clear()
+        try:
+            for opt in args.options:
+                config.set(*opt)
+            assert config.get(("extractor", "instagram"), "videos") is True
+            assert config.get(("downloader", "ytdl"), "format") == "bv*+ba/b"
+            assert config.get(("downloader", "ytdl"), "raw-options") == raw_opts
+        finally:
+            config.clear()
+
+    def test_gallery_dl_without_ffmpeg_uses_merged_videos(self, tmp_path: Path):
+        cmd = build_gallery_dl_cmd(
+            "https://www.instagram.com/reel/XYZ999/",
+            tmp_path / "downloads",
+            None,
+            ffmpeg_path=None,
+        )
+        assert "extractor.instagram.videos=merged" in cmd
+        assert not any(arg.startswith("downloader.ytdl.raw-options=") for arg in cmd)
+
+    def test_ytdlp_with_ffmpeg_configures_mp4_merge_and_no_keep_video(self, tmp_path: Path):
+        import yt_dlp
+
+        ffmpeg_exe = r"C:\WinGet\Links\ffmpeg.exe"
+        cmd = build_ytdlp_cmd(
+            "https://www.instagram.com/reel/XYZ999/",
+            tmp_path / "downloads",
+            None,
+            ffmpeg_path=ffmpeg_exe,
+        )
+
+        assert cmd[cmd.index("-f") + 1] == "bv*+ba/b"
+        assert cmd[cmd.index("--merge-output-format") + 1] == "mp4"
+        assert "--no-keep-video" in cmd
+        assert cmd[cmd.index("--ffmpeg-location") + 1] == ffmpeg_exe
+
+        _, opts, _ = yt_dlp.parseOpts(cmd[1:])
+        assert opts.format == "bv*+ba/b"
+        assert opts.merge_output_format == "mp4"
+        assert opts.keepvideo is False
+        assert opts.ffmpeg_location == ffmpeg_exe
+
+    def test_ytdlp_without_ffmpeg_uses_combined_audio_video_format(self, tmp_path: Path):
+        cmd = build_ytdlp_cmd(
+            "https://www.instagram.com/reel/XYZ999/",
+            tmp_path / "downloads",
+            None,
+            ffmpeg_path=None,
+        )
+
+        assert cmd[cmd.index("-f") + 1] == "b[acodec!=none]/b"
+        assert "--ffmpeg-location" not in cmd
+        assert "--merge-output-format" not in cmd
+
 
 class TestDownloadAndFallback:
     def test_fallback_to_ytdlp_when_gallery_dl_fails(self, tmp_path: Path):
@@ -157,6 +262,80 @@ class TestDownloadAndFallback:
         assert result.tool == "yt-dlp"
         # gallery-dl tried 1 + 1 retries = 2 times, then yt-dlp succeeded on 1st try
         assert len(calls) == 3
+
+    def test_download_one_passes_resolved_ffmpeg_to_gallery_dl_and_ytdlp(self, tmp_path: Path):
+        output_dir = tmp_path / "downloads"
+        parsed = ParsedUrl(
+            url="https://www.instagram.com/reel/FFM123/",
+            kind="reel",
+            identifier="FFM123",
+        )
+        ffmpeg_exe = r"C:\WinGet\Links\ffmpeg.exe"
+        calls: list[list[str]] = []
+
+        def fake_runner(cmd, **kwargs):
+            calls.append(cmd)
+            if "gallery-dl" in cmd[0]:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="fallback")
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+        result = download_one(
+            parsed,
+            output_dir,
+            cookies=None,
+            retries=0,
+            runner=fake_runner,
+            ffmpeg_resolver=lambda: ffmpeg_exe,
+        )
+
+        assert result.status == "ok"
+        assert result.tool == "yt-dlp"
+        assert result.reason == ""
+        assert len(calls) == 2
+        assert any(
+            arg.startswith("downloader.ytdl.raw-options=")
+            and json.loads(arg.split("=", 1)[1]).get("ffmpeg_location") == ffmpeg_exe
+            for arg in calls[0]
+        )
+        assert calls[1][calls[1].index("--ffmpeg-location") + 1] == ffmpeg_exe
+        assert calls[1][calls[1].index("--merge-output-format") + 1] == "mp4"
+
+    def test_download_one_without_ffmpeg_reports_message_and_uses_merged_fallback(
+        self, tmp_path: Path
+    ):
+        output_dir = tmp_path / "downloads"
+        parsed = ParsedUrl(
+            url="https://www.instagram.com/reel/NOFF123/",
+            kind="reel",
+            identifier="NOFF123",
+        )
+        calls: list[list[str]] = []
+
+        def fake_runner(cmd, **kwargs):
+            calls.append(cmd)
+            if "gallery-dl" in cmd[0]:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="fallback")
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+        result = download_one(
+            parsed,
+            output_dir,
+            cookies=None,
+            retries=0,
+            runner=fake_runner,
+            ffmpeg_resolver=lambda: None,
+        )
+
+        assert result.status == "ok"
+        assert result.tool == "yt-dlp"
+        assert "ffmpeg não encontrado; instale para juntar áudio e vídeo" in result.reason
+        assert "extractor.instagram.videos=merged" in calls[0]
+        assert calls[1][calls[1].index("-f") + 1] == "b[acodec!=none]/b"
+
+        report_path = write_report([result], output_dir)
+        assert "ffmpeg não encontrado; instale para juntar áudio e vídeo" in report_path.read_text(
+            encoding="utf-8"
+        )
 
     def test_skips_already_downloaded_url_on_second_run(self, tmp_path: Path):
         output_dir = tmp_path / "downloads"
@@ -214,11 +393,22 @@ class TestDownloadAndFallback:
         output_dir = tmp_path / "downloads"
         output_dir.mkdir(parents=True)
         (output_dir / "PART123.mp4.part").write_bytes(b"partial-data")
+        (output_dir / "FRAG123.f137.mp4").write_bytes(b"video-only")
+        (output_dir / "AUD123.f140.m4a").write_bytes(b"audio-only")
+        (output_dir / "TEMP123.temp.mp4").write_bytes(b"temp-data")
         (output_dir / "EMPTY123.mp4").write_bytes(b"")
         (output_dir / ".HIDDEN123.mp4").write_bytes(b"hidden")
         (output_dir / "PREFIX1234.mp4").write_bytes(b"other-post")
 
-        for shortcode in ("PART123", "EMPTY123", "HIDDEN123", "PREFIX123"):
+        for shortcode in (
+            "PART123",
+            "FRAG123",
+            "AUD123",
+            "TEMP123",
+            "EMPTY123",
+            "HIDDEN123",
+            "PREFIX123",
+        ):
             parsed = ParsedUrl(
                 url=f"https://www.instagram.com/p/{shortcode}/",
                 kind="post",

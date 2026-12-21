@@ -6,7 +6,17 @@ Usa `gallery-dl` como motor principal e `yt-dlp` como fallback automático para 
 
 ## Instalação
 
-Requer Python 3.10 ou superior. Recomenda-se instalar em um ambiente virtual local (`.venv`):
+Requer Python 3.10 ou superior e **FFmpeg** (necessário para unir vídeo e áudio DASH em um único `.mp4` com som).
+
+No Windows, instale o FFmpeg via WinGet:
+
+```powershell
+winget install Gyan.FFmpeg
+```
+
+O `instasaver` procura o `ffmpeg` no `PATH` e também no atalho padrão do WinGet (`%LOCALAPPDATA%\Microsoft\WinGet\Links\ffmpeg.exe`). Sem o FFmpeg, o download usa o formato já combinado disponível e registra um aviso no relatório.
+
+Recomenda-se instalar o projeto em um ambiente virtual local (`.venv`):
 
 ```powershell
 python -m venv .venv
