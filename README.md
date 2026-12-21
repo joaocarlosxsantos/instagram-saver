@@ -21,15 +21,17 @@ pip install -e ".[dev]"
 pytest
 ```
 
-## Como exportar cookies (opcional)
+## Como obter o cookies.txt (opcional)
 
 Posts públicos podem funcionar sem login, mas conteúdos restritos ou múltiplos downloads podem exigir sessão autenticada.
 
-1. Instale a extensão **"Get cookies.txt LOCALLY"** no seu navegador (Chrome/Edge/Firefox).
-2. **Recomendado:** use uma **conta secundária** do Instagram (não a conta pessoal principal) para reduzir risco de bloqueio.
-3. Faça login no Instagram, abra a extensão e exporte os cookies no formato Netscape (`cookies.txt`).
-4. Passe o arquivo via `--cookies cookies.txt`.
-5. **Segurança:** apague o arquivo `cookies.txt` assim que terminar os downloads. Nunca compartilhe nem versione esse arquivo (ele já está listado no `.gitignore`).
+1. Use uma conta **SECUNDÁRIA** do Instagram, nunca a principal (risco de bloqueio da conta).
+2. No Chrome/Edge, entre em `instagram.com` com essa conta.
+3. Instale uma extensão open-source de exportação de cookies (ex.: "Get cookies.txt LOCALLY"); confira publicador e permissões antes de instalar. Esta é decisão do usuário.
+4. Com a aba do `instagram.com` aberta, clique na extensão e exporte em formato Netscape; salve como `cookies.txt` fora da pasta do projeto (ex.: Documentos).
+5. Na interface web, clique em **Escolher arquivo…** e selecione o `cookies.txt` (ou passe via `--cookies <caminho>` no CLI).
+6. **Aviso:** o arquivo dá acesso à sessão logada. Não compartilhe, não envie por chat, não versione no git; apague ao terminar e saia da conta ou revogue a sessão se vazar.
+7. Se o download falhar com "login required", exporte de novo (a sessão expira).
 
 ## Exemplos de uso
 

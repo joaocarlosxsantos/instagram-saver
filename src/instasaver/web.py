@@ -26,6 +26,73 @@ class InputValidationError(ValueError):
     """Erro de validação de entrada da interface web (mapeado para HTTP 400)."""
 
 
+class PickerUnavailableError(RuntimeError):
+    """Erro quando o seletor nativo (tkinter) não está disponível neste ambiente."""
+
+
+def _run_tk_dialog(dialog_fn: Callable[[Any], Any]) -> str:
+    """Executa um diálogo tkinter em thread própria e retorna o caminho absoluto ou ''."""
+    result: dict[str, Any] = {"path": "", "error": None, "cause": None}
+
+    def _worker() -> None:
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+        except ImportError as exc:
+            result["error"] = PickerUnavailableError(
+                "Seletor nativo indisponível neste ambiente; informe o caminho manualmente."
+            )
+            result["cause"] = exc
+            return
+
+        root = None
+        try:
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            selected = dialog_fn(filedialog)
+            if selected:
+                result["path"] = os.path.abspath(str(selected))
+        except tk.TclError as exc:
+            result["error"] = PickerUnavailableError(
+                "Seletor nativo indisponível sem interface gráfica; informe o caminho manualmente."
+            )
+            result["cause"] = exc
+        finally:
+            if root is not None:
+                try:
+                    root.destroy()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    thread = threading.Thread(target=_worker, daemon=True, name="instasaver-tk-picker")
+    thread.start()
+    thread.join()
+
+    if result["error"] is not None:
+        raise result["error"] from result["cause"]
+    return str(result["path"])
+
+
+class NativePicker:
+    """Seletor nativo de pastas e arquivos usando tkinter.filedialog."""
+
+    def pick_folder(self) -> str:
+        """Abre o seletor nativo de pasta e retorna o caminho absoluto (ou '' se cancelado)."""
+        return _run_tk_dialog(
+            lambda fd: fd.askdirectory(title="Escolher pasta de saída")
+        )
+
+    def pick_file(self) -> str:
+        """Abre o seletor nativo de arquivo (.txt) e retorna o caminho absoluto (ou '' se cancelado)."""
+        return _run_tk_dialog(
+            lambda fd: fd.askopenfilename(
+                title="Escolher arquivo cookies.txt",
+                filetypes=[("Arquivos de texto", "*.txt"), ("Todos os arquivos", "*.*")],
+            )
+        )
+
+
 @dataclass
 class JobRequest:
     """Parâmetros validados para execução de um job de download."""
@@ -354,6 +421,41 @@ def render_html(token: str) -> str:
     .field {{
       margin-top: 14px;
     }}
+    .input-group {{
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }}
+    .input-group input {{
+      flex: 1;
+      min-width: 0;
+    }}
+    .input-group button {{
+      white-space: nowrap;
+      padding: 10px 12px;
+      font-size: 0.86rem;
+    }}
+    details.cookies-guide {{
+      margin-top: 16px;
+      padding: 10px 14px;
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.88rem;
+    }}
+    details.cookies-guide summary {{
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text);
+    }}
+    details.cookies-guide ol {{
+      margin: 10px 0 4px;
+      padding-left: 20px;
+      color: var(--muted);
+    }}
+    details.cookies-guide li + li {{
+      margin-top: 6px;
+    }}
     .actions {{
       display: flex;
       flex-wrap: wrap;
@@ -436,13 +538,32 @@ def render_html(token: str) -> str:
       <div class="row">
         <div class="field">
           <label for="output-dir">Pasta de saída</label>
-          <input id="output-dir" type="text" value="downloads">
+          <div class="input-group">
+            <input id="output-dir" type="text" value="downloads">
+            <button id="pick-folder-btn" type="button">Escolher pasta…</button>
+          </div>
         </div>
         <div class="field">
           <label for="cookies">Caminho do cookies.txt (opcional)</label>
-          <input id="cookies" type="text" placeholder="Ex.: cookies.txt">
+          <div class="input-group">
+            <input id="cookies" type="text" placeholder="Ex.: cookies.txt">
+            <button id="pick-file-btn" type="button">Escolher arquivo…</button>
+          </div>
         </div>
       </div>
+
+      <details class="cookies-guide">
+        <summary>Como obter o cookies.txt</summary>
+        <ol>
+          <li>Use uma conta <strong>SECUNDÁRIA</strong> do Instagram, nunca a principal (risco de bloqueio da conta).</li>
+          <li>No Chrome/Edge, entre em <code>instagram.com</code> com essa conta.</li>
+          <li>Instale uma extensão open-source de exportação de cookies (ex.: &ldquo;Get cookies.txt LOCALLY&rdquo;); confira publicador e permissões antes de instalar. Esta é decisão do usuário.</li>
+          <li>Com a aba do <code>instagram.com</code> aberta, clique na extensão e exporte em formato Netscape; salve como <code>cookies.txt</code> fora da pasta do projeto (ex.: Documentos).</li>
+          <li>Na página, clique em <strong>Escolher arquivo…</strong> e selecione o <code>cookies.txt</code>.</li>
+          <li><strong>Aviso:</strong> o arquivo dá acesso à sessão logada. Não compartilhe, não envie por chat, não versione no git; apague ao terminar e saia da conta ou revogue a sessão se vazar.</li>
+          <li>Se o download falhar com &ldquo;login required&rdquo;, exporte de novo (a sessão expira).</li>
+        </ol>
+      </details>
 
       <div class="row">
         <div class="field">
@@ -473,6 +594,8 @@ def render_html(token: str) -> str:
     const fileInput = document.getElementById("file-input");
     const outputEl = document.getElementById("output-dir");
     const cookiesEl = document.getElementById("cookies");
+    const pickFolderBtn = document.getElementById("pick-folder-btn");
+    const pickFileBtn = document.getElementById("pick-file-btn");
     const sleepEl = document.getElementById("sleep");
     const retriesEl = document.getElementById("retries");
     const submitBtn = document.getElementById("submit-btn");
@@ -492,6 +615,46 @@ def render_html(token: str) -> str:
       }};
       reader.readAsText(file, "utf-8");
       fileInput.value = "";
+    }});
+
+    async function openNativePicker(endpoint, targetInput, successText) {{
+      pickFolderBtn.disabled = true;
+      pickFileBtn.disabled = true;
+      setStatus("Abrindo seletor...");
+      try {{
+        const res = await fetch(endpoint, {{
+          method: "POST",
+          headers: {{
+            "Content-Type": "application/json",
+            "X-Token": TOKEN,
+          }},
+          body: "{{}}",
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          setStatus(data.error || "Não foi possível abrir o seletor.", "error");
+          return;
+        }}
+        if (data.path) {{
+          targetInput.value = data.path;
+          setStatus(successText);
+        }} else {{
+          setStatus("Seleção cancelada.");
+        }}
+      }} catch (_err) {{
+        setStatus("Falha de conexão com o servidor local.", "error");
+      }} finally {{
+        pickFolderBtn.disabled = false;
+        pickFileBtn.disabled = false;
+      }}
+    }}
+
+    pickFolderBtn.addEventListener("click", () => {{
+      openNativePicker("/api/pick-folder", outputEl, "Pasta de saída selecionada.");
+    }});
+
+    pickFileBtn.addEventListener("click", () => {{
+      openNativePicker("/api/pick-file", cookiesEl, "Arquivo selecionado.");
     }});
 
     function setStatus(text, kind) {{
@@ -605,14 +768,17 @@ def make_handler(
     manager: JobManager,
     token: str,
     allowed_port: int,
+    picker: Any | None = None,
 ) -> type[BaseHTTPRequestHandler]:
-    """Cria a classe handler vinculada ao gerenciador de jobs, token e porta."""
+    """Cria a classe handler vinculada ao gerenciador de jobs, token, porta e seletor."""
     allowed_hosts = frozenset(
         {
             f"127.0.0.1:{allowed_port}",
             f"localhost:{allowed_port}",
         }
     )
+    actual_picker = picker if picker is not None else NativePicker()
+    picker_lock = threading.Lock()
 
     class WebHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -668,45 +834,34 @@ def make_handler(
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Rota não encontrada."})
 
-        def do_POST(self) -> None:  # noqa: N802
-            if not self._check_host():
-                return
-
-            path = self.path.split("?", 1)[0]
-            if path != "/api/start":
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Rota não encontrada."})
-                return
-
-            if not self._check_token():
-                return
-
+        def _read_json_body(self) -> Any | None:
             content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             if content_type != "application/json":
                 self._send_json(
                     HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
                     {"error": "Content-Type deve ser application/json."},
                 )
-                return
+                return None
 
             raw_length = self.headers.get("Content-Length")
             if raw_length is None:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Content-Length ausente."})
-                return
+                return None
             try:
                 length = int(raw_length)
             except ValueError:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Content-Length inválido."})
-                return
+                return None
             if length < 0:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Content-Length inválido."})
-                return
+                return None
             if length > MAX_BODY_BYTES:
                 self.close_connection = True
                 self._send_json(
                     HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                     {"error": "Corpo da requisição excede o limite de 1 MB."},
                 )
-                return
+                return None
 
             body_bytes = self.rfile.read(length)
             if len(body_bytes) > MAX_BODY_BYTES:
@@ -715,12 +870,58 @@ def make_handler(
                     HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                     {"error": "Corpo da requisição excede o limite de 1 MB."},
                 )
-                return
+                return None
 
             try:
-                payload = json.loads(body_bytes.decode("utf-8"))
+                return json.loads(body_bytes.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "JSON inválido."})
+                return None
+
+        def _handle_pick(self, pick_fn: Callable[[], str]) -> None:
+            if not picker_lock.acquire(blocking=False):
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"error": "Já existe um seletor aberto."},
+                )
+                return
+            try:
+                selected = pick_fn()
+            except PickerUnavailableError as exc:
+                self._send_json(HTTPStatus.NOT_IMPLEMENTED, {"error": str(exc)})
+                return
+            finally:
+                picker_lock.release()
+            self._send_json(HTTPStatus.OK, {"path": selected or ""})
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not self._check_host():
+                return
+
+            path = self.path.split("?", 1)[0]
+            if path not in ("/api/start", "/api/pick-folder", "/api/pick-file"):
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Rota não encontrada."})
+                return
+
+            if not self._check_token():
+                return
+
+            payload = self._read_json_body()
+            if payload is None:
+                return
+
+            if path == "/api/pick-folder":
+                if not isinstance(payload, dict):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Corpo JSON deve ser um objeto."})
+                    return
+                self._handle_pick(actual_picker.pick_folder)
+                return
+
+            if path == "/api/pick-file":
+                if not isinstance(payload, dict):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Corpo JSON deve ser um objeto."})
+                    return
+                self._handle_pick(actual_picker.pick_file)
                 return
 
             try:
@@ -748,20 +949,27 @@ def create_server(
     port: int = 8000,
     manager: JobManager | None = None,
     token: str | None = None,
+    picker: Any | None = None,
 ) -> tuple[ThreadingHTTPServer, str, JobManager]:
     """Cria o servidor HTTP ligado exclusivamente a 127.0.0.1."""
     actual_manager = manager if manager is not None else JobManager()
     actual_token = token if token is not None else secrets.token_urlsafe(32)
+    actual_picker = picker if picker is not None else NativePicker()
 
     class _BoundServer(ThreadingHTTPServer):
         allow_reuse_address = True
         daemon_threads = True
 
     # Porta 0 permite ao SO escolher uma porta livre; usamos a porta efetiva para validar Host.
-    server = _BoundServer(("127.0.0.1", port), make_handler(actual_manager, actual_token, port))
+    server = _BoundServer(
+        ("127.0.0.1", port),
+        make_handler(actual_manager, actual_token, port, picker=actual_picker),
+    )
     actual_port = server.server_address[1]
     if actual_port != port:
-        server.RequestHandlerClass = make_handler(actual_manager, actual_token, actual_port)
+        server.RequestHandlerClass = make_handler(
+            actual_manager, actual_token, actual_port, picker=actual_picker
+        )
     return server, actual_token, actual_manager
 
 

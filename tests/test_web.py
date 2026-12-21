@@ -1,6 +1,7 @@
 import http.client
 import json
 from pathlib import Path
+import sys
 import threading
 from unittest.mock import patch
 
@@ -110,6 +111,9 @@ class TestWebServerSecurityAndApi:
             assert token in html_text
             assert "textContent" in html_text
             assert "innerHTML" not in html_text
+            assert "Como obter o cookies.txt" in html_text
+            assert "Escolher pasta…" in html_text
+            assert "Escolher arquivo…" in html_text
         finally:
             server.shutdown()
             server.server_close()
@@ -304,3 +308,192 @@ class TestWebServerSecurityAndApi:
         captured = capsys.readouterr()
         assert "--port" in captured.out
         assert "--no-browser" in captured.out
+
+
+class _FakePicker:
+    def __init__(self, folder_result: str = "", file_result: str = "") -> None:
+        self.folder_result = folder_result
+        self.file_result = file_result
+
+    def pick_folder(self) -> str:
+        return self.folder_result
+
+    def pick_file(self) -> str:
+        return self.file_result
+
+
+class TestNativePickerEndpoints:
+    def test_pick_endpoints_require_host_and_token(self):
+        fake_picker = _FakePicker(folder_result="C:\\Saida", file_result="C:\\cookies.txt")
+        server, token, _ = create_server(port=0, picker=fake_picker)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            valid_host = f"127.0.0.1:{port}"
+            for endpoint in ("/api/pick-folder", "/api/pick-file"):
+                s_host, h_host, _ = _request(
+                    port,
+                    "POST",
+                    endpoint,
+                    body=b"{}",
+                    headers={
+                        "Host": f"evil.com:{port}",
+                        "X-Token": token,
+                        "Content-Type": "application/json",
+                    },
+                )
+                assert s_host == 403
+                assert "access-control-allow-origin" not in h_host
+
+                s_no_tok, _, _ = _request(
+                    port,
+                    "POST",
+                    endpoint,
+                    body=b"{}",
+                    headers={"Host": valid_host, "Content-Type": "application/json"},
+                )
+                assert s_no_tok == 403
+
+                s_bad_tok, _, _ = _request(
+                    port,
+                    "POST",
+                    endpoint,
+                    body=b"{}",
+                    headers={
+                        "Host": valid_host,
+                        "X-Token": "errado",
+                        "Content-Type": "application/json",
+                    },
+                )
+                assert s_bad_tok == 403
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_pick_folder_and_file_return_selected_path_or_empty_when_cancelled(self):
+        fake_picker = _FakePicker(
+            folder_result="C:\\Users\\demo\\Videos",
+            file_result="C:\\Users\\demo\\Documents\\cookies.txt",
+        )
+        server, token, _ = create_server(port=0, picker=fake_picker)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            headers = {
+                "Host": f"127.0.0.1:{port}",
+                "X-Token": token,
+                "Content-Type": "application/json",
+            }
+            s_folder, h_folder, b_folder = _request(
+                port, "POST", "/api/pick-folder", body=b"{}", headers=headers
+            )
+            assert s_folder == 200
+            assert "access-control-allow-origin" not in h_folder
+            assert json.loads(b_folder.decode("utf-8")) == {
+                "path": "C:\\Users\\demo\\Videos"
+            }
+
+            s_file, _, b_file = _request(
+                port, "POST", "/api/pick-file", body=b"{}", headers=headers
+            )
+            assert s_file == 200
+            assert json.loads(b_file.decode("utf-8")) == {
+                "path": "C:\\Users\\demo\\Documents\\cookies.txt"
+            }
+
+            # Cancelado devolve ""
+            fake_picker.folder_result = ""
+            fake_picker.file_result = ""
+            s_cancel_f, _, b_cancel_f = _request(
+                port, "POST", "/api/pick-folder", body=b"{}", headers=headers
+            )
+            assert s_cancel_f == 200
+            assert json.loads(b_cancel_f.decode("utf-8")) == {"path": ""}
+
+            s_cancel_file, _, b_cancel_file = _request(
+                port, "POST", "/api/pick-file", body=b"{}", headers=headers
+            )
+            assert s_cancel_file == 200
+            assert json.loads(b_cancel_file.decode("utf-8")) == {"path": ""}
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_concurrent_pick_returns_409(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        class BlockingPicker:
+            def pick_folder(self) -> str:
+                entered.set()
+                release.wait(timeout=5)
+                return "C:\\Saida"
+
+            def pick_file(self) -> str:
+                return ""
+
+        server, token, _ = create_server(port=0, picker=BlockingPicker())
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            headers = {
+                "Host": f"127.0.0.1:{port}",
+                "X-Token": token,
+                "Content-Type": "application/json",
+            }
+            first_result: dict[str, int] = {}
+
+            def _first_call() -> None:
+                status, _, _ = _request(
+                    port, "POST", "/api/pick-folder", body=b"{}", headers=headers
+                )
+                first_result["status"] = status
+
+            t1 = threading.Thread(target=_first_call, daemon=True)
+            t1.start()
+            assert entered.wait(timeout=3)
+
+            s2, _, b2 = _request(
+                port, "POST", "/api/pick-file", body=b"{}", headers=headers
+            )
+            assert s2 == 409
+            assert "seletor" in json.loads(b2.decode("utf-8"))["error"].lower()
+
+            release.set()
+            t1.join(timeout=5)
+            assert first_result.get("status") == 200
+        finally:
+            release.set()
+            server.shutdown()
+            server.server_close()
+
+    def test_unavailable_tkinter_returns_501(self):
+        server, token, _ = create_server(port=0)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            headers = {
+                "Host": f"127.0.0.1:{port}",
+                "X-Token": token,
+                "Content-Type": "application/json",
+            }
+            with patch.dict(sys.modules, {"tkinter": None}):
+                s_folder, _, b_folder = _request(
+                    port, "POST", "/api/pick-folder", body=b"{}", headers=headers
+                )
+                assert s_folder == 501
+                err_msg = json.loads(b_folder.decode("utf-8"))["error"]
+                assert "manualmente" in err_msg.lower()
+
+                s_file, _, b_file = _request(
+                    port, "POST", "/api/pick-file", body=b"{}", headers=headers
+                )
+                assert s_file == 501
+                assert "manualmente" in json.loads(b_file.decode("utf-8"))["error"].lower()
+        finally:
+            server.shutdown()
+            server.server_close()
