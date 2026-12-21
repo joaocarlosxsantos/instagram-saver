@@ -118,6 +118,51 @@ class TestWebServerSecurityAndApi:
             server.shutdown()
             server.server_close()
 
+    def test_html_contains_essential_controls_and_a11y_hooks(self):
+        server, _token, _manager = create_server(port=0)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status_ok, _, body_ok = _request(
+                port,
+                "GET",
+                "/",
+                headers={"Host": f"127.0.0.1:{port}"},
+            )
+            assert status_ok == 200
+            html_text = body_ok.decode("utf-8")
+            for required_id in (
+                'id="download-form"',
+                'id="links"',
+                'id="load-file-btn"',
+                'id="file-input"',
+                'id="link-counter"',
+                'id="advanced-options"',
+                'id="output-dir"',
+                'id="pick-folder-btn"',
+                'id="cookies"',
+                'id="pick-file-btn"',
+                'id="sleep"',
+                'id="retries"',
+                'id="cookies-guide"',
+                'id="submit-btn"',
+                'id="state-badge"',
+                'id="status-bar"',
+                'id="logs"',
+                'id="summary"',
+                'id="report-path"',
+                'id="copy-report-btn"',
+                'aria-live="polite"',
+                "prefers-color-scheme",
+                "prefers-reduced-motion",
+            ):
+                assert required_id in html_text, f"Ausente no HTML: {required_id}"
+            assert "eval(" not in html_text
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_token_required_for_api_endpoints(self):
         server, token, _manager = create_server(port=0)
         port = server.server_address[1]
