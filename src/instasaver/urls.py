@@ -80,7 +80,13 @@ def validate_url(raw_url: str) -> ParsedUrl:
         kind = "post" if head == "p" else ("reel" if head in {"reel", "reels"} else head)
         return ParsedUrl(url=cleaned, kind=kind, identifier=shortcode)
 
-    if len(segments) == 1 and head not in _RESERVED_PATHS and _USERNAME_RE.match(segments[0]):
+    if (
+        len(segments) == 1
+        and head not in _RESERVED_PATHS
+        and ".." not in segments[0]
+        and segments[0] != "."
+        and _USERNAME_RE.match(segments[0])
+    ):
         return ParsedUrl(url=cleaned, kind="profile", identifier=segments[0])
 
     raise ValueError(f"URL rejeitada (tipo de link não suportado): {cleaned}")

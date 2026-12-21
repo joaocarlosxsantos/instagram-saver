@@ -20,6 +20,7 @@ class TestValidateUrl:
             ("https://www.instagram.com/tv/TV12345/", "tv", "TV12345"),
             ("https://instagram.com/prefeitura_sp/", "profile", "prefeitura_sp"),
             ("https://www.instagram.com/gov.oficial", "profile", "gov.oficial"),
+            ("https://www.instagram.com/joao.silva/", "profile", "joao.silva"),
         ],
     )
     def test_accepts_valid_instagram_urls(self, raw: str, expected_kind: str, expected_id: str):
@@ -45,6 +46,9 @@ class TestValidateUrl:
             "https://www.instagram.com/p/",
             "ftp://instagram.com/p/ABC123/",
             "not-a-url",
+            "https://www.instagram.com/..",
+            "https://www.instagram.com/.",
+            "https://www.instagram.com/joao..silva/",
         ],
     )
     def test_rejects_invalid_or_disallowed_urls(self, raw: str):
