@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import re
 import shutil
@@ -25,6 +26,13 @@ _SENSITIVE_RE = re.compile(
     re.I,
 )
 _PARTIAL_SUFFIXES = (".part", ".ytdl", ".tmp")
+_SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+_GALLERY_DL_FILENAME_CFG = json.dumps(
+    {
+        "count > 1": "{post_shortcode|shortcode}_{num:>02}.{extension}",
+        "": "{post_shortcode|shortcode}.{extension}",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -46,17 +54,25 @@ def _resolve_executable(name: str) -> str:
     return found if found else name
 
 
+def _sanitize_identifier(identifier: str) -> str:
+    """Mantém apenas [A-Za-z0-9_-] no identificador usado em nomes de arquivo."""
+    return _SAFE_ID_RE.sub("", identifier)
+
+
 def build_gallery_dl_cmd(url: str, output_dir: Path, cookies: Path | None) -> list[str]:
     """Monta a lista de argumentos para o gallery-dl sem uso de shell."""
     archive_path = output_dir / ".gallery-dl-archive.sqlite3"
     cmd = [
         _resolve_executable("gallery-dl"),
-        "-d",
+        "-D",
         str(output_dir),
         "-o",
-        "directory=['{username}', '{post_shortcode|shortcode}']",
+        "directory=[]",
         "-o",
-        "filename={num:>02}_{media_id}.{extension}",
+        f"filename={_GALLERY_DL_FILENAME_CFG}",
+        "-o",
+        "skip=true",
+        "--windows-filenames",
         "--download-archive",
         str(archive_path),
     ]
@@ -69,10 +85,12 @@ def build_gallery_dl_cmd(url: str, output_dir: Path, cookies: Path | None) -> li
 def build_ytdlp_cmd(url: str, output_dir: Path, cookies: Path | None) -> list[str]:
     """Monta a lista de argumentos para o yt-dlp sem uso de shell."""
     archive_path = output_dir / ".ytdlp-archive.txt"
-    template = str(output_dir / "%(uploader,channel,uploader_id|desconhecido)s" / "%(id)s" / "%(autonumber)02d_%(id)s.%(ext)s")
+    template = str(output_dir / "%(playlist_id,id)s%(playlist_index&_{:02d}|)s.%(ext)s")
     cmd = [
         _resolve_executable("yt-dlp"),
         "--no-progress",
+        "--no-overwrites",
+        "--windows-filenames",
         "--download-archive",
         str(archive_path),
         "-o",
@@ -99,22 +117,25 @@ def is_already_downloaded(parsed: ParsedUrl, output_dir: Path, archive_file: Pat
         if key in recorded or parsed.url in recorded:
             return True
 
-    if output_dir.is_dir():
-        for user_dir in output_dir.iterdir():
-            if not user_dir.is_dir() or user_dir.name.startswith("."):
-                continue
-            target = user_dir / parsed.identifier
-            if target.is_dir():
-                entries = [p for p in target.iterdir() if p.is_file()]
-                has_partial = any(p.name.lower().endswith(_PARTIAL_SUFFIXES) for p in entries)
-                has_complete = any(
-                    not p.name.lower().endswith(_PARTIAL_SUFFIXES) and p.stat().st_size > 0
-                    for p in entries
-                )
-                if has_complete and not has_partial:
-                    return True
+    safe_id = _sanitize_identifier(parsed.identifier)
+    if not safe_id or not output_dir.is_dir():
+        return False
 
-    return False
+    pattern = re.compile(rf"^{re.escape(safe_id)}(?:_\d+)?\..+$")
+    matching = [
+        p
+        for p in output_dir.iterdir()
+        if p.is_file() and not p.name.startswith(".") and pattern.match(p.name)
+    ]
+    if not matching:
+        return False
+
+    has_partial = any(p.name.lower().endswith(_PARTIAL_SUFFIXES) for p in matching)
+    has_complete = any(
+        not p.name.lower().endswith(_PARTIAL_SUFFIXES) and p.stat().st_size > 0
+        for p in matching
+    )
+    return has_complete and not has_partial
 
 
 def mark_downloaded(parsed: ParsedUrl, archive_file: Path) -> None:
