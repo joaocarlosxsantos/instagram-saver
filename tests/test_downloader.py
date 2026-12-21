@@ -38,9 +38,100 @@ class TestCommandBuilders:
 
         assert isinstance(cmd, list)
         assert Path(cmd[0]).stem == "yt-dlp"
+        assert "--no-overwrites" in cmd
+        assert "--windows-filenames" in cmd
         assert "--cookies" not in cmd
         assert cmd[-2] == "--"
         assert cmd[-1] == "https://www.instagram.com/reel/XYZ999/"
+
+    def test_gallery_dl_command_parses_without_directory_format_error_and_formats_flat_names(
+        self, tmp_path: Path
+    ):
+        from gallery_dl import config, extractor, option, path as gdl_path
+
+        output_dir = tmp_path / "downloads"
+        url = "https://www.instagram.com/p/Dg05EApnySs/"
+        cmd = build_gallery_dl_cmd(url, output_dir, None)
+
+        assert "-D" in cmd
+        assert str(output_dir) in cmd
+        assert "skip=true" in cmd
+        assert "--windows-filenames" in cmd
+
+        parser = option.build_parser()
+        args = parser.parse_args(cmd[1:])
+        config.clear()
+        try:
+            for opt in args.options:
+                config.set(*opt)
+            extr = extractor.find(url)
+            assert extr is not None
+            pf = gdl_path.PathFormat(extr)
+
+            single = {
+                "post_shortcode": "Dg05EApnySs",
+                "shortcode": "Dg05EApnySs",
+                "num": 1,
+                "count": 1,
+                "extension": "mp4",
+            }
+            carousel_1 = {
+                "post_shortcode": "Dg05EApnySs",
+                "shortcode": "Item1",
+                "num": 1,
+                "count": 2,
+                "extension": "jpg",
+            }
+            carousel_2 = {
+                "post_shortcode": "Dg05EApnySs",
+                "shortcode": "Item2",
+                "num": 2,
+                "count": 2,
+                "extension": "mp4",
+            }
+
+            assert pf.build_directory(single) == []
+            assert pf.build_filename(single) == "Dg05EApnySs.mp4"
+            assert pf.build_filename(carousel_1) == "Dg05EApnySs_01.jpg"
+            assert pf.build_filename(carousel_2) == "Dg05EApnySs_02.mp4"
+        finally:
+            config.clear()
+
+    def test_ytdlp_template_formats_flat_single_and_carousel_names(self, tmp_path: Path):
+        import yt_dlp
+
+        output_dir = tmp_path / "downloads"
+        cmd = build_ytdlp_cmd("https://www.instagram.com/p/Dg05EApnySs/", output_dir, None)
+        outtmpl = cmd[cmd.index("-o") + 1]
+
+        ydl = yt_dlp.YoutubeDL({"quiet": True, "outtmpl": outtmpl})
+        single_path = Path(ydl.prepare_filename({"id": "Dg05EApnySs", "ext": "mp4"}))
+        item1_path = Path(
+            ydl.prepare_filename(
+                {
+                    "id": "Item1",
+                    "playlist_id": "Dg05EApnySs",
+                    "playlist_index": 1,
+                    "playlist_count": 2,
+                    "ext": "mp4",
+                }
+            )
+        )
+        item2_path = Path(
+            ydl.prepare_filename(
+                {
+                    "id": "Item2",
+                    "playlist_id": "Dg05EApnySs",
+                    "playlist_index": 2,
+                    "playlist_count": 2,
+                    "ext": "mp4",
+                }
+            )
+        )
+
+        assert single_path == output_dir / "Dg05EApnySs.mp4"
+        assert item1_path == output_dir / "Dg05EApnySs_01.mp4"
+        assert item2_path == output_dir / "Dg05EApnySs_02.mp4"
 
 
 class TestDownloadAndFallback:
@@ -86,11 +177,10 @@ class TestDownloadAndFallback:
         assert second.status == "pulado"
         assert runner.call_count == 1
 
-    def test_skips_when_shortcode_directory_already_has_files(self, tmp_path: Path):
+    def test_skips_when_flat_shortcode_file_already_exists(self, tmp_path: Path):
         output_dir = tmp_path / "downloads"
-        existing_dir = output_dir / "gov_user" / "ABC123"
-        existing_dir.mkdir(parents=True)
-        (existing_dir / "01_media.mp4").write_bytes(b"video")
+        output_dir.mkdir(parents=True)
+        (output_dir / "ABC123.mp4").write_bytes(b"video")
 
         parsed = ParsedUrl(
             url="https://www.instagram.com/p/ABC123/",
@@ -103,21 +193,57 @@ class TestDownloadAndFallback:
         assert result.status == "pulado"
         runner.assert_not_called()
 
-    def test_does_not_skip_partial_part_files(self, tmp_path: Path):
+    def test_skips_when_flat_carousel_files_already_exist(self, tmp_path: Path):
         output_dir = tmp_path / "downloads"
-        target_dir = output_dir / "gov_user" / "PART123"
-        target_dir.mkdir(parents=True)
-        (target_dir / "01_video.mp4.part").write_bytes(b"partial-data")
+        output_dir.mkdir(parents=True)
+        (output_dir / "CAR123_01.jpg").write_bytes(b"img1")
+        (output_dir / "CAR123_02.mp4").write_bytes(b"vid2")
 
         parsed = ParsedUrl(
-            url="https://www.instagram.com/p/PART123/",
+            url="https://www.instagram.com/p/CAR123/",
             kind="post",
-            identifier="PART123",
+            identifier="CAR123",
+        )
+        runner = MagicMock()
+
+        result = download_one(parsed, output_dir, cookies=None, retries=0, runner=runner)
+        assert result.status == "pulado"
+        runner.assert_not_called()
+
+    def test_does_not_skip_partial_empty_hidden_or_prefix_collision_files(self, tmp_path: Path):
+        output_dir = tmp_path / "downloads"
+        output_dir.mkdir(parents=True)
+        (output_dir / "PART123.mp4.part").write_bytes(b"partial-data")
+        (output_dir / "EMPTY123.mp4").write_bytes(b"")
+        (output_dir / ".HIDDEN123.mp4").write_bytes(b"hidden")
+        (output_dir / "PREFIX1234.mp4").write_bytes(b"other-post")
+
+        for shortcode in ("PART123", "EMPTY123", "HIDDEN123", "PREFIX123"):
+            parsed = ParsedUrl(
+                url=f"https://www.instagram.com/p/{shortcode}/",
+                kind="post",
+                identifier=shortcode,
+            )
+            runner = MagicMock(
+                return_value=subprocess.CompletedProcess(["gallery-dl"], 0, stdout="", stderr="")
+            )
+            result = download_one(parsed, output_dir, cookies=None, retries=0, runner=runner)
+            assert result.status == "ok"
+            assert runner.call_count == 1
+
+    def test_sanitizes_identifier_against_path_traversal(self, tmp_path: Path):
+        output_dir = tmp_path / "downloads"
+        output_dir.mkdir(parents=True)
+        (tmp_path / "secret.mp4").write_bytes(b"outside")
+
+        parsed = ParsedUrl(
+            url="https://www.instagram.com/p/secret/",
+            kind="post",
+            identifier="../secret",
         )
         runner = MagicMock(
             return_value=subprocess.CompletedProcess(["gallery-dl"], 0, stdout="", stderr="")
         )
-
         result = download_one(parsed, output_dir, cookies=None, retries=0, runner=runner)
         assert result.status == "ok"
         assert runner.call_count == 1
