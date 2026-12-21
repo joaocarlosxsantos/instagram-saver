@@ -69,6 +69,22 @@ python -m instasaver -f links.txt --sleep 5 --retries 2
 - Ao final de cada execução, um resumo é impresso no terminal e salvo em `downloads/relatorio.txt`.
 - O comando é idempotente: rodar novamente com os mesmos links pula o que já foi baixado.
 
+## Interface web
+
+Para usar a interface web local (`http://127.0.0.1:8000`) sem depender da linha de comando:
+
+```powershell
+instasaver-web
+```
+
+Ou via módulo Python (com opções de porta e sem abrir o navegador automaticamente):
+
+```powershell
+python -m instasaver.web --port 8000 --no-browser
+```
+
+Na página, cole os links (um por linha) ou clique em **Carregar arquivo .txt**, ajuste pasta de saída, cookies opcionais, pausa e tentativas, e clique em **Baixar**. O servidor escuta apenas em `127.0.0.1` com validação de `Host` e token anti-CSRF.
+
 ## Aviso de direitos
 
 O conteúdo baixado pertence ao respectivo órgão público ou titular dos direitos autorais. Caso utilize os materiais em portfólio pessoal, faça isso apenas com autorização expressa e respeitando os créditos e termos aplicáveis.
