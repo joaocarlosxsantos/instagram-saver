@@ -77,11 +77,12 @@ python -m instasaver -f links.txt --sleep 5 --retries 2
 
 ### Saída e idempotência
 
-- Os arquivos são salvos diretamente em `downloads/` (ou no diretório passado via `-o/--output`), sem subpastas por usuário ou post:
-  - Post com 1 mídia: `<shortcode>.<ext>` (ex.: `Dg05EApnySs.mp4`).
-  - Carrossel (várias mídias): `<shortcode>_01.<ext>`, `<shortcode>_02.<ext>`, ...
+- Na pasta de saída (`downloads/` por padrão, ou via `-o/--output`), ficam apenas as mídias baixadas:
+  - Post/reel com 1 mídia: `<saída>/<shortcode>.<ext>` (ex.: `downloads/Dg05EApnySs.mp4`).
+  - Carrossel (várias mídias): subpasta `<saída>/<shortcode>/` com os arquivos `<shortcode>_01.<ext>`, `<shortcode>_02.<ext>`, ...
+- Arquivos de controle (`.gallery-dl-archive.sqlite3`, `.ytdlp-archive.txt`, `.instasaver_archive.txt` e `relatorio.txt`) ficam isolados em `<saída>/_controle/` (archives antigos na raiz são migrados automaticamente para `_controle/`).
 - Arquivos existentes não são sobrescritos.
-- Ao final de cada execução, um resumo é impresso no terminal e salvo em `downloads/relatorio.txt`.
+- Ao final de cada execução, um resumo é impresso no terminal e salvo em `downloads/_controle/relatorio.txt`.
 - O comando é idempotente: rodar novamente com os mesmos links pula o que já foi baixado.
 
 ## Interface web

@@ -32,12 +32,58 @@ _INTERMEDIATE_FILE_RE = re.compile(
 )
 _NO_FFMPEG_REASON = "ffmpeg não encontrado; instale para juntar áudio e vídeo"
 _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+_CONTROL_DIR_NAME = "_controle"
+_LEGACY_ARCHIVE_NAMES = (
+    ".gallery-dl-archive.sqlite3",
+    ".ytdlp-archive.txt",
+    ".instasaver_archive.txt",
+)
+_GALLERY_DL_DIRECTORY_CFG = json.dumps(
+    {
+        "count > 1": ["{post_shortcode|shortcode}"],
+        "": [],
+    }
+)
 _GALLERY_DL_FILENAME_CFG = json.dumps(
     {
         "count > 1": "{post_shortcode|shortcode}_{num:>02}.{extension}",
         "": "{post_shortcode|shortcode}.{extension}",
     }
 )
+
+
+def _control_dir(output_dir: Path) -> Path:
+    """Retorna o diretório de arquivos de controle dentro da pasta de saída."""
+    return output_dir / _CONTROL_DIR_NAME
+
+
+def _migrate_legacy_archives(output_dir: Path, control_dir: Path) -> None:
+    """Move archives antigos da raiz de output_dir para _controle/ sem rebaixar itens."""
+    if not output_dir.is_dir():
+        return
+
+    for filename in _LEGACY_ARCHIVE_NAMES:
+        legacy = output_dir / filename
+        if not legacy.is_file():
+            continue
+        control_dir.mkdir(parents=True, exist_ok=True)
+        target = control_dir / filename
+        if not target.exists():
+            shutil.move(str(legacy), str(target))
+        elif filename.endswith(".txt"):
+            existing_lines = [
+                line.strip()
+                for line in target.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            legacy_lines = [
+                line.strip()
+                for line in legacy.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            merged = list(dict.fromkeys([*existing_lines, *legacy_lines]))
+            target.write_text(("\n".join(merged) + "\n") if merged else "", encoding="utf-8")
+            legacy.unlink()
 
 FfmpegResolverFn = Callable[[], str | None]
 
@@ -91,13 +137,13 @@ def build_gallery_dl_cmd(
     ffmpeg_path: str | None = None,
 ) -> list[str]:
     """Monta a lista de argumentos para o gallery-dl sem uso de shell."""
-    archive_path = output_dir / ".gallery-dl-archive.sqlite3"
+    archive_path = _control_dir(output_dir) / ".gallery-dl-archive.sqlite3"
     cmd = [
         _resolve_executable("gallery-dl"),
         "-D",
         str(output_dir),
         "-o",
-        "directory=[]",
+        f"directory={_GALLERY_DL_DIRECTORY_CFG}",
         "-o",
         f"filename={_GALLERY_DL_FILENAME_CFG}",
         "-o",
@@ -139,8 +185,12 @@ def build_ytdlp_cmd(
     ffmpeg_path: str | None = None,
 ) -> list[str]:
     """Monta a lista de argumentos para o yt-dlp sem uso de shell."""
-    archive_path = output_dir / ".ytdlp-archive.txt"
-    template = str(output_dir / "%(playlist_id,id)s%(playlist_index&_{:02d}|)s.%(ext)s")
+    archive_path = _control_dir(output_dir) / ".ytdlp-archive.txt"
+    template = str(
+        output_dir
+        / "%(playlist_id&{}|)s"
+        / "%(playlist_id,id)s%(playlist_index&_{:02d}|)s.%(ext)s"
+    )
     cmd = [
         _resolve_executable("yt-dlp"),
         "--no-progress",
@@ -180,22 +230,35 @@ def is_already_downloaded(parsed: ParsedUrl, output_dir: Path, archive_file: Pat
     if parsed.kind == "profile":
         return False
 
+    if archive_file.parent == _control_dir(output_dir):
+        _migrate_legacy_archives(output_dir, archive_file.parent)
+
     key = _archive_key(parsed)
-    if archive_file.is_file():
-        recorded = {line.strip() for line in archive_file.read_text(encoding="utf-8").splitlines() if line.strip()}
-        if key in recorded or parsed.url in recorded:
-            return True
+    for candidate_archive in (archive_file, output_dir / ".instasaver_archive.txt"):
+        if candidate_archive.is_file():
+            recorded = {
+                line.strip()
+                for line in candidate_archive.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            }
+            if key in recorded or parsed.url in recorded:
+                return True
 
     safe_id = _sanitize_identifier(parsed.identifier)
-    if not safe_id or not output_dir.is_dir():
+    if not safe_id or safe_id == _CONTROL_DIR_NAME or not output_dir.is_dir():
         return False
 
     pattern = re.compile(rf"^{re.escape(safe_id)}(?:_\d+)?\..+$")
-    matching = [
-        p
-        for p in output_dir.iterdir()
-        if p.is_file() and not p.name.startswith(".") and pattern.match(p.name)
-    ]
+    search_dirs = [output_dir]
+    shortcode_dir = output_dir / safe_id
+    if shortcode_dir.is_dir():
+        search_dirs.append(shortcode_dir)
+
+    matching: list[Path] = []
+    for directory in search_dirs:
+        for p in directory.iterdir():
+            if p.is_file() and not p.name.startswith(".") and pattern.match(p.name):
+                matching.append(p)
     if not matching:
         return False
 
@@ -258,7 +321,10 @@ def download_one(
     actual_runner = runner if runner is not None else subprocess.run
     actual_ffmpeg_resolver = ffmpeg_resolver if ffmpeg_resolver is not None else resolve_ffmpeg
     output_dir.mkdir(parents=True, exist_ok=True)
-    archive_file = output_dir / ".instasaver_archive.txt"
+    control_dir = _control_dir(output_dir)
+    control_dir.mkdir(parents=True, exist_ok=True)
+    _migrate_legacy_archives(output_dir, control_dir)
+    archive_file = control_dir / ".instasaver_archive.txt"
 
     if is_already_downloaded(parsed, output_dir, archive_file):
         return DownloadResult(url=parsed.url, status="pulado", reason="já baixado")
@@ -351,8 +417,9 @@ def format_report(results: list[DownloadResult]) -> str:
 
 
 def write_report(results: list[DownloadResult], output_dir: Path) -> Path:
-    """Grava o relatório final em <output_dir>/relatorio.txt."""
-    output_dir.mkdir(parents=True, exist_ok=True)
-    report_path = output_dir / "relatorio.txt"
+    """Grava o relatório final em <output_dir>/_controle/relatorio.txt."""
+    control_dir = _control_dir(output_dir)
+    control_dir.mkdir(parents=True, exist_ok=True)
+    report_path = control_dir / "relatorio.txt"
     report_path.write_text(format_report(results), encoding="utf-8")
     return report_path

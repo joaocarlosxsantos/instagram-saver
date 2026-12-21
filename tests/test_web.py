@@ -263,7 +263,7 @@ class TestWebServerSecurityAndApi:
             return {
                 "results": [],
                 "summary": "Resumo",
-                "report_path": "downloads/relatorio.txt",
+                "report_path": "downloads/_controle/relatorio.txt",
                 "progress": {"total": 1, "completed": 1, "ok": 1, "skipped": 0, "failed": 0},
             }
 

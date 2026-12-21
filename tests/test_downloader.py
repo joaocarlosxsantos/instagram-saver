@@ -8,6 +8,7 @@ from instasaver.downloader import (
     build_gallery_dl_cmd,
     build_ytdlp_cmd,
     download_one,
+    is_already_downloaded,
     process_urls,
     resolve_ffmpeg,
     write_report,
@@ -83,6 +84,10 @@ class TestCommandBuilders:
 
         assert "-D" in cmd
         assert str(output_dir) in cmd
+        assert str(output_dir / "_controle" / ".gallery-dl-archive.sqlite3") in cmd
+        dir_arg = next(arg for arg in cmd if arg.startswith("directory="))
+        dir_cfg = json.loads(dir_arg.split("=", 1)[1])
+        assert dir_cfg == {"count > 1": ["{post_shortcode|shortcode}"], "": []}
         assert "skip=true" in cmd
         assert "--windows-filenames" in cmd
 
@@ -119,17 +124,20 @@ class TestCommandBuilders:
             }
 
             assert pf.build_directory(single) == []
+            assert pf.build_directory(carousel_1) == ["Dg05EApnySs"]
+            assert pf.build_directory(carousel_2) == ["Dg05EApnySs"]
             assert pf.build_filename(single) == "Dg05EApnySs.mp4"
             assert pf.build_filename(carousel_1) == "Dg05EApnySs_01.jpg"
             assert pf.build_filename(carousel_2) == "Dg05EApnySs_02.mp4"
         finally:
             config.clear()
 
-    def test_ytdlp_template_formats_flat_single_and_carousel_names(self, tmp_path: Path):
+    def test_ytdlp_template_formats_single_and_carousel_folder(self, tmp_path: Path):
         import yt_dlp
 
         output_dir = tmp_path / "downloads"
         cmd = build_ytdlp_cmd("https://www.instagram.com/p/Dg05EApnySs/", output_dir, None)
+        assert str(output_dir / "_controle" / ".ytdlp-archive.txt") in cmd
         outtmpl = cmd[cmd.index("-o") + 1]
 
         ydl = yt_dlp.YoutubeDL({"quiet": True, "outtmpl": outtmpl})
@@ -158,8 +166,8 @@ class TestCommandBuilders:
         )
 
         assert single_path == output_dir / "Dg05EApnySs.mp4"
-        assert item1_path == output_dir / "Dg05EApnySs_01.mp4"
-        assert item2_path == output_dir / "Dg05EApnySs_02.mp4"
+        assert item1_path == output_dir / "Dg05EApnySs" / "Dg05EApnySs_01.mp4"
+        assert item2_path == output_dir / "Dg05EApnySs" / "Dg05EApnySs_02.mp4"
 
     def test_gallery_dl_with_ffmpeg_configures_dash_merge_options(self, tmp_path: Path):
         from gallery_dl import config, option
@@ -355,6 +363,77 @@ class TestDownloadAndFallback:
         assert first.status == "ok"
         assert second.status == "pulado"
         assert runner.call_count == 1
+        assert (output_dir / "_controle" / ".instasaver_archive.txt").is_file()
+        assert not (output_dir / ".instasaver_archive.txt").exists()
+
+    def test_skips_when_carousel_subfolder_files_already_exist(self, tmp_path: Path):
+        output_dir = tmp_path / "downloads"
+        carousel_dir = output_dir / "SUB123"
+        carousel_dir.mkdir(parents=True)
+        (carousel_dir / "SUB123_01.jpg").write_bytes(b"img1")
+        (carousel_dir / "SUB123_02.mp4").write_bytes(b"vid2")
+
+        parsed = ParsedUrl(
+            url="https://www.instagram.com/p/SUB123/",
+            kind="post",
+            identifier="SUB123",
+        )
+        archive_file = output_dir / "_controle" / ".instasaver_archive.txt"
+        assert is_already_downloaded(parsed, output_dir, archive_file) is True
+
+        runner = MagicMock()
+        result = download_one(parsed, output_dir, cookies=None, retries=0, runner=runner)
+        assert result.status == "pulado"
+        runner.assert_not_called()
+
+    def test_is_already_downloaded_ignores_controle_dir(self, tmp_path: Path):
+        output_dir = tmp_path / "downloads"
+        control_dir = output_dir / "_controle"
+        control_dir.mkdir(parents=True)
+        (control_dir / "ABC123.mp4").write_bytes(b"control-artifact")
+        (control_dir / "_controle.txt").write_bytes(b"control-meta")
+
+        parsed_post = ParsedUrl(
+            url="https://www.instagram.com/p/ABC123/",
+            kind="post",
+            identifier="ABC123",
+        )
+        parsed_ctrl = ParsedUrl(
+            url="https://www.instagram.com/p/_controle/",
+            kind="post",
+            identifier="_controle",
+        )
+        archive_file = control_dir / ".instasaver_archive.txt"
+        assert is_already_downloaded(parsed_post, output_dir, archive_file) is False
+        assert is_already_downloaded(parsed_ctrl, output_dir, archive_file) is False
+
+    def test_migrates_legacy_archives_from_root_to_controle_and_skips(self, tmp_path: Path):
+        output_dir = tmp_path / "downloads"
+        output_dir.mkdir(parents=True)
+        (output_dir / ".instasaver_archive.txt").write_text("post:LEG123\n", encoding="utf-8")
+        (output_dir / ".ytdlp-archive.txt").write_text("instagram LEG123\n", encoding="utf-8")
+        (output_dir / ".gallery-dl-archive.sqlite3").write_bytes(b"sqlite-legacy")
+
+        parsed = ParsedUrl(
+            url="https://www.instagram.com/p/LEG123/",
+            kind="post",
+            identifier="LEG123",
+        )
+        control_dir = output_dir / "_controle"
+        archive_file = control_dir / ".instasaver_archive.txt"
+
+        assert is_already_downloaded(parsed, output_dir, archive_file) is True
+        assert not (output_dir / ".instasaver_archive.txt").exists()
+        assert not (output_dir / ".ytdlp-archive.txt").exists()
+        assert not (output_dir / ".gallery-dl-archive.sqlite3").exists()
+        assert "post:LEG123" in (control_dir / ".instasaver_archive.txt").read_text(encoding="utf-8")
+        assert "instagram LEG123" in (control_dir / ".ytdlp-archive.txt").read_text(encoding="utf-8")
+        assert (control_dir / ".gallery-dl-archive.sqlite3").read_bytes() == b"sqlite-legacy"
+
+        runner = MagicMock()
+        result = download_one(parsed, output_dir, cookies=None, retries=0, runner=runner)
+        assert result.status == "pulado"
+        runner.assert_not_called()
 
     def test_skips_when_flat_shortcode_file_already_exists(self, tmp_path: Path):
         output_dir = tmp_path / "downloads"
@@ -486,7 +565,8 @@ class TestProcessUrlsAndReport:
         assert slept == [3.0]
 
         report_path = write_report(results, output_dir)
-        assert report_path == output_dir / "relatorio.txt"
+        assert report_path == output_dir / "_controle" / "relatorio.txt"
+        assert not (output_dir / "relatorio.txt").exists()
         content = report_path.read_text(encoding="utf-8")
         assert "FAIL1" in content
         assert "OK2" in content
