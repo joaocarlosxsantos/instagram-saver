@@ -63,6 +63,22 @@ Executar via módulo Python e ajustar pausa/tentativas:
 python -m instasaver -f links.txt --sleep 5 --retries 2
 ```
 
+## Interface gráfica (GUI)
+
+Se preferir usar uma janela em vez do terminal:
+
+```powershell
+instasaver-gui
+```
+
+Ou via módulo Python:
+
+```powershell
+python -m instasaver.gui
+```
+
+Na interface, cole os links (um por linha) ou clique em **Abrir arquivo de links…** para carregar um `.txt`, escolha a pasta de saída (padrão `downloads`), selecione opcionalmente o arquivo `cookies.txt` e clique em **Baixar** para acompanhar o progresso ao vivo e o resumo final.
+
 ### Saída e idempotência
 
 - Os arquivos são salvos em `downloads/<usuario>/<shortcode>/` (ou no diretório passado via `-o/--output`), com numeração para carrosséis.
