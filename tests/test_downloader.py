@@ -103,6 +103,43 @@ class TestDownloadAndFallback:
         assert result.status == "pulado"
         runner.assert_not_called()
 
+    def test_does_not_skip_partial_part_files(self, tmp_path: Path):
+        output_dir = tmp_path / "downloads"
+        target_dir = output_dir / "gov_user" / "PART123"
+        target_dir.mkdir(parents=True)
+        (target_dir / "01_video.mp4.part").write_bytes(b"partial-data")
+
+        parsed = ParsedUrl(
+            url="https://www.instagram.com/p/PART123/",
+            kind="post",
+            identifier="PART123",
+        )
+        runner = MagicMock(
+            return_value=subprocess.CompletedProcess(["gallery-dl"], 0, stdout="", stderr="")
+        )
+
+        result = download_one(parsed, output_dir, cookies=None, retries=0, runner=runner)
+        assert result.status == "ok"
+        assert runner.call_count == 1
+
+    def test_profile_rerun_does_not_skip_to_allow_new_posts(self, tmp_path: Path):
+        output_dir = tmp_path / "downloads"
+        parsed = ParsedUrl(
+            url="https://www.instagram.com/joao.silva/",
+            kind="profile",
+            identifier="joao.silva",
+        )
+        runner = MagicMock(
+            return_value=subprocess.CompletedProcess(["gallery-dl"], 0, stdout="", stderr="")
+        )
+
+        first = download_one(parsed, output_dir, cookies=None, retries=0, runner=runner)
+        second = download_one(parsed, output_dir, cookies=None, retries=0, runner=runner)
+
+        assert first.status == "ok"
+        assert second.status == "ok"
+        assert runner.call_count == 2
+
 
 class TestProcessUrlsAndReport:
     def test_continues_after_failure_and_writes_report(self, tmp_path: Path):
@@ -140,20 +177,43 @@ class TestProcessUrlsAndReport:
         assert "falhou" in content.lower()
         assert "ok" in content.lower()
 
-    def test_error_reason_redacts_sensitive_cookie_tokens(self, tmp_path: Path):
+    def test_error_reason_redacts_sensitive_cookie_bearer_and_token(self, tmp_path: Path):
         output_dir = tmp_path / "downloads"
-        parsed = ParsedUrl("https://www.instagram.com/p/SEC1/", "post", "SEC1")
+        samples = [
+            (
+                "SEC_COOKIE",
+                "HttpError Cookie: sessionid=supersecret123; csrftoken=abc999",
+                ["supersecret123", "abc999"],
+            ),
+            (
+                "SEC_BEARER",
+                "401 Unauthorized Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret.sig",
+                ["eyJhbGciOiJIUzI1NiJ9.secret.sig"],
+            ),
+            (
+                "SEC_TOKEN",
+                "Auth failed token=tok_secret_456 access_token: tok_acc_789",
+                ["tok_secret_456", "tok_acc_789"],
+            ),
+        ]
 
-        def fake_runner(cmd, **kwargs):
-            return subprocess.CompletedProcess(
-                cmd,
-                1,
-                stdout="",
-                stderr="HttpError: sessionid=supersecret123 csrftoken=abc999",
-            )
+        results = []
+        for idx, (shortcode, stderr_msg, secrets) in enumerate(samples):
+            parsed = ParsedUrl(f"https://www.instagram.com/p/{shortcode}/", "post", shortcode)
 
-        result = download_one(parsed, output_dir, cookies=None, retries=0, runner=fake_runner)
-        assert result.status == "falhou"
-        assert "supersecret123" not in result.reason
-        assert "abc999" not in result.reason
-        assert "[REDACTED]" in result.reason
+            def fake_runner(cmd, **kwargs):
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=stderr_msg)
+
+            result = download_one(parsed, output_dir, cookies=None, retries=0, runner=fake_runner)
+            assert result.status == "falhou"
+            for secret in secrets:
+                assert secret not in result.reason
+            assert "[REDIGIDO]" in result.reason
+            results.append(result)
+
+        report_path = write_report(results, output_dir)
+        report_text = report_path.read_text(encoding="utf-8")
+        for _, _, secrets in samples:
+            for secret in secrets:
+                assert secret not in report_text
+        assert "[REDIGIDO]" in report_text

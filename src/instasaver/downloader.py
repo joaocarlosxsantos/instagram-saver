@@ -16,7 +16,15 @@ from .urls import ParsedUrl
 RunnerFn = Callable[..., subprocess.CompletedProcess[str]]
 SleeperFn = Callable[[float], None]
 
-_SENSITIVE_RE = re.compile(r"(cookie|sessionid|csrftoken|ds_user_id|authorization)=?\S*", re.I)
+_SENSITIVE_RE = re.compile(
+    r"(?:"
+    r"(?:cookie|set-cookie|authorization)\s*:\s*[^\r\n]+"
+    r"|Bearer\s+\S+"
+    r"|(?:cookie|sessionid|csrftoken|ds_user_id|authorization|access_token|refresh_token|id_token|token)\s*[:=]\s*\S+"
+    r")",
+    re.I,
+)
+_PARTIAL_SUFFIXES = (".part", ".ytdl", ".tmp")
 
 
 @dataclass(frozen=True)
@@ -81,26 +89,38 @@ def _archive_key(parsed: ParsedUrl) -> str:
 
 
 def is_already_downloaded(parsed: ParsedUrl, output_dir: Path, archive_file: Path) -> bool:
-    """Verifica se a URL já foi baixada anteriormente."""
+    """Verifica se um post/reel/tv já foi baixado (perfis nunca são pulados inteiros)."""
+    if parsed.kind == "profile":
+        return False
+
     key = _archive_key(parsed)
     if archive_file.is_file():
         recorded = {line.strip() for line in archive_file.read_text(encoding="utf-8").splitlines() if line.strip()}
         if key in recorded or parsed.url in recorded:
             return True
 
-    if parsed.kind != "profile" and output_dir.is_dir():
+    if output_dir.is_dir():
         for user_dir in output_dir.iterdir():
             if not user_dir.is_dir() or user_dir.name.startswith("."):
                 continue
             target = user_dir / parsed.identifier
-            if target.is_dir() and any(p.is_file() and p.stat().st_size > 0 for p in target.iterdir()):
-                return True
+            if target.is_dir():
+                entries = [p for p in target.iterdir() if p.is_file()]
+                has_partial = any(p.name.lower().endswith(_PARTIAL_SUFFIXES) for p in entries)
+                has_complete = any(
+                    not p.name.lower().endswith(_PARTIAL_SUFFIXES) and p.stat().st_size > 0
+                    for p in entries
+                )
+                if has_complete and not has_partial:
+                    return True
 
     return False
 
 
 def mark_downloaded(parsed: ParsedUrl, archive_file: Path) -> None:
-    """Registra a URL no arquivo de controle de downloads concluídos."""
+    """Registra post/reel/tv concluído (perfis dependem do archive por post do gallery-dl)."""
+    if parsed.kind == "profile":
+        return
     archive_file.parent.mkdir(parents=True, exist_ok=True)
     key = _archive_key(parsed)
     existing = set()
@@ -117,7 +137,7 @@ def _sanitize_reason(stderr: str, stdout: str, returncode: int) -> str:
     if not text:
         return f"código de saída {returncode}"
     last_line = text.splitlines()[-1].strip()
-    sanitized = _SENSITIVE_RE.sub("[REDACTED]", last_line)
+    sanitized = _SENSITIVE_RE.sub("[REDIGIDO]", last_line)
     return sanitized[:160]
 
 
