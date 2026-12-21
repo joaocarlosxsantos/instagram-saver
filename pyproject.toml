@@ -21,6 +21,7 @@ dev = [
 
 [project.scripts]
 instasaver = "instasaver.cli:main"
+instasaver-web = "instasaver.web:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
