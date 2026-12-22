@@ -244,11 +244,17 @@ def run_job(
     ok_count = sum(1 for r in results if r.status == "ok")
     skipped_count = sum(1 for r in results if r.status == "pulado")
     failed_count = sum(1 for r in results if r.status == "falhou")
+    failures = [
+        {"url": r.url, "reason": r.reason}
+        for r in results
+        if r.status == "falhou"
+    ]
 
     return {
         "results": results,
         "summary": summary,
         "report_path": str(report_path),
+        "failures": failures,
         "progress": {
             "total": len(request.items),
             "completed": len(results),
@@ -268,6 +274,7 @@ class JobState:
     progress: dict[str, int] = field(
         default_factory=lambda: {"total": 0, "completed": 0, "ok": 0, "skipped": 0, "failed": 0}
     )
+    failures: list[dict[str, str]] = field(default_factory=list)
     summary: str = ""
     report_path: str = ""
     error: str | None = None
@@ -289,6 +296,7 @@ class JobManager:
                 "status": self._state.status,
                 "logs": list(self._state.logs),
                 "progress": dict(self._state.progress),
+                "failures": [dict(item) for item in self._state.failures],
                 "summary": self._state.summary,
                 "report_path": self._state.report_path,
                 "error": self._state.error,
@@ -330,6 +338,7 @@ class JobManager:
                 self._state.summary = outcome["summary"]
                 self._state.report_path = outcome["report_path"]
                 self._state.progress = outcome["progress"]
+                self._state.failures = list(outcome.get("failures", []))
 
         thread = threading.Thread(target=_worker, daemon=True, name="instasaver-web-job")
         self._thread = thread
@@ -351,19 +360,21 @@ def render_html(token: str) -> str:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>instagram-saver — Interface Local</title>
+  <title>instagram-saver</title>
   <style>
     :root {{
       color-scheme: light dark;
-      --bg: #f6f5f2;
+      --bg: #f8f7f4;
       --surface: #ffffff;
-      --surface-2: #efece6;
-      --border: #d8d4cc;
-      --border-strong: #b5afa4;
-      --text: #1a1917;
+      --surface-subtle: #f2f0eb;
+      --border: #dfdcd5;
+      --border-strong: #beb8ad;
+      --text: #1c1917;
       --muted: #57534e;
       --accent: #b8284b;
       --accent-hover: #991f3d;
+      --accent-link: var(--accent);
+      --accent-link-hover: var(--accent-hover);
       --accent-text: #ffffff;
       --ok: #166534;
       --ok-bg: #ecfdf3;
@@ -379,15 +390,17 @@ def render_html(token: str) -> str:
     }}
     @media (prefers-color-scheme: dark) {{
       :root {{
-        --bg: #121316;
-        --surface: #191b20;
-        --surface-2: #101215;
-        --border: #2c303a;
+        --bg: #111214;
+        --surface: #181a1e;
+        --surface-subtle: #131519;
+        --border: #2a2e36;
         --border-strong: #434957;
-        --text: #f0efea;
-        --muted: #a8a49b;
+        --text: #f2f0ec;
+        --muted: #a8a49c;
         --accent: #c82d53;
         --accent-hover: #ad2345;
+        --accent-link: #f47292;
+        --accent-link-hover: #f88ca7;
         --accent-text: #ffffff;
         --ok: #4ade80;
         --ok-bg: #0f2417;
@@ -410,110 +423,79 @@ def render_html(token: str) -> str:
       background: var(--accent);
       color: var(--accent-text);
     }}
-    body {{
+    html, body {{
       margin: 0;
-      padding: 20px 20px 28px;
-      font-family: var(--font-sans);
+      padding: 0;
       background: var(--bg);
       color: var(--text);
+      font-family: var(--font-sans);
       line-height: 1.5;
       accent-color: var(--accent);
+      caret-color: var(--accent);
+    }}
+    body {{
+      padding: 20px 18px 36px;
     }}
     .page {{
-      max-width: 1120px;
+      max-width: 640px;
       margin: 0 auto;
     }}
     .page-header {{
-      display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 8px 16px;
-      padding-bottom: 14px;
-      margin-bottom: 20px;
-      border-bottom: 1px solid var(--border);
-    }}
-    .brand {{
-      display: flex;
-      align-items: baseline;
-      gap: 10px;
+      margin-bottom: 16px;
     }}
     h1 {{
       margin: 0;
-      font-size: 1.375rem;
+      font-size: 1.35rem;
       font-weight: 700;
       letter-spacing: -0.02em;
-    }}
-    .host-tag {{
-      font-family: var(--font-mono);
-      font-size: 0.78rem;
-      color: var(--muted);
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      padding: 2px 6px;
+      line-height: 1.25;
     }}
     .subtitle {{
-      margin: 4px 0 0;
+      margin: 3px 0 0;
       color: var(--muted);
-      font-size: 0.92rem;
+      font-size: 0.9rem;
     }}
-    .workbench {{
-      display: grid;
-      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-      gap: 24px;
-      align-items: start;
-    }}
-    @media (max-width: 899px) {{
-      .workbench {{
-        grid-template-columns: 1fr;
-      }}
-    }}
-    @media (max-width: 520px) {{
-      body {{
-        padding: 16px 12px 28px;
-      }}
-      .panel {{
-        padding: 16px;
-      }}
-    }}
-    .panel {{
+    .card {{
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 20px;
+      border-radius: 10px;
+      padding: 20px 22px;
     }}
-    .panel-header {{
+    .field {{
+      margin-top: 16px;
+    }}
+    .field:first-child {{
+      margin-top: 0;
+    }}
+    .field-top {{
       display: flex;
-      align-items: center;
+      align-items: baseline;
       justify-content: space-between;
       gap: 12px;
-      margin-bottom: 14px;
-    }}
-    h2 {{
-      margin: 0;
-      font-size: 1rem;
-      font-weight: 600;
-      letter-spacing: -0.01em;
+      margin-bottom: 6px;
     }}
     label {{
       display: block;
       font-weight: 600;
-      font-size: 0.875rem;
+      font-size: 0.88rem;
       margin-bottom: 6px;
     }}
-    .field-hint {{
-      margin: 0 0 8px;
-      font-size: 0.82rem;
+    .field-top label {{
+      margin-bottom: 0;
+    }}
+    .label-optional {{
+      font-weight: 400;
       color: var(--muted);
+      font-size: 0.82rem;
     }}
     textarea, input[type="text"], input[type="number"] {{
       width: 100%;
-      background: var(--surface-2);
+      max-width: 100%;
+      background: var(--surface-subtle);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 10px 12px;
+      border-radius: 7px;
+      padding: 9px 12px;
       font: inherit;
       font-size: 0.92rem;
       transition: border-color 0.15s ease;
@@ -521,12 +503,17 @@ def render_html(token: str) -> str:
     textarea:hover, input[type="text"]:hover, input[type="number"]:hover {{
       border-color: var(--border-strong);
     }}
+    textarea[aria-invalid="true"],
+    input[aria-invalid="true"] {{
+      border-color: var(--err);
+    }}
     textarea {{
-      min-height: 156px;
+      min-height: 112px;
+      height: 116px;
       resize: vertical;
       font-family: var(--font-mono);
-      font-size: 0.85rem;
-      line-height: 1.55;
+      font-size: 0.84rem;
+      line-height: 1.5;
     }}
     input[type="number"] {{
       font-variant-numeric: tabular-nums;
@@ -535,16 +522,16 @@ def render_html(token: str) -> str:
       outline: 2px solid var(--accent);
       outline-offset: 2px;
     }}
-    .links-toolbar {{
+    .field-meta {{
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      margin-top: 10px;
+      gap: 8px;
+      margin-top: 6px;
+      min-height: 1.25rem;
     }}
     .link-counter {{
-      font-size: 0.84rem;
+      font-size: 0.82rem;
       color: var(--muted);
       font-variant-numeric: tabular-nums;
     }}
@@ -557,17 +544,17 @@ def render_html(token: str) -> str:
     .link-counter.only-invalid {{
       color: var(--err);
     }}
-    .row {{
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-      gap: 12px;
-      margin-top: 12px;
+    .field-error {{
+      margin: 6px 0 0;
+      font-size: 0.83rem;
+      color: var(--err);
+      line-height: 1.4;
     }}
-    .field {{
-      margin-top: 12px;
-    }}
-    .field:first-child {{
-      margin-top: 0;
+    .field-notice {{
+      margin: 6px 0 0;
+      font-size: 0.82rem;
+      color: var(--muted);
+      line-height: 1.4;
     }}
     .input-group {{
       display: flex;
@@ -575,127 +562,175 @@ def render_html(token: str) -> str:
       align-items: stretch;
     }}
     .input-group input {{
-      flex: 1;
+      flex: 1 1 auto;
       min-width: 0;
     }}
     .input-group button {{
+      flex: 0 0 auto;
       white-space: nowrap;
       padding: 8px 12px;
       font-size: 0.84rem;
     }}
-    details.panel-section {{
-      margin-top: 16px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--surface-2);
-    }}
-    details.panel-section summary {{
-      cursor: pointer;
-      padding: 10px 14px;
-      font-weight: 600;
-      font-size: 0.88rem;
-      color: var(--text);
-      list-style: none;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }}
-    details.panel-section summary::-webkit-details-marker {{
-      display: none;
-    }}
-    details.panel-section summary::after {{
-      content: "+";
-      font-family: var(--font-mono);
-      font-size: 1rem;
-      color: var(--muted);
-    }}
-    details.panel-section[open] summary::after {{
-      content: "−";
-    }}
-    details.panel-section[open] summary {{
-      border-bottom: 1px solid var(--border);
-    }}
-    .details-body {{
-      padding: 14px;
-    }}
-    details.cookies-guide {{
-      margin-top: 12px;
-      font-size: 0.86rem;
-    }}
-    details.cookies-guide ol {{
-      margin: 0;
-      padding-left: 20px;
-      color: var(--muted);
-    }}
-    details.cookies-guide li + li {{
-      margin-top: 6px;
-    }}
-    details.cookies-guide strong {{
-      color: var(--text);
-    }}
-    details.cookies-guide code {{
-      font-family: var(--font-mono);
-      font-size: 0.82rem;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 3px;
-      padding: 1px 4px;
-      color: var(--text);
-    }}
-    .cookie-warning {{
-      margin-top: 12px;
-      padding: 10px 12px;
-      border-radius: 6px;
-      background: var(--warn-bg);
-      border: 1px solid var(--warn-border);
-      color: var(--warn);
-      font-size: 0.83rem;
-      line-height: 1.45;
-    }}
-    .actions {{
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
-      margin-top: 16px;
+    .row {{
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
     }}
     button {{
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 8px;
-      border-radius: 6px;
-      padding: 9px 14px;
+      border-radius: 7px;
+      padding: 8px 13px;
       font: inherit;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       font-weight: 600;
       cursor: pointer;
       border: 1px solid var(--border-strong);
       background: var(--surface);
       color: var(--text);
-      transition: background-color 0.15s ease, border-color 0.15s ease;
+      transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
     }}
     button:hover:not(:disabled) {{
-      background: var(--surface-2);
+      background: var(--surface-subtle);
+    }}
+    button.text-btn {{
+      border: 0;
+      background: transparent;
+      color: var(--accent-link);
+      padding: 2px 4px;
+      font-size: 0.83rem;
+      font-weight: 600;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }}
+    button.text-btn:hover:not(:disabled) {{
+      color: var(--accent-link-hover);
+      background: transparent;
     }}
     button.primary {{
       background: var(--accent);
       border-color: var(--accent);
       color: var(--accent-text);
-      padding: 10px 20px;
-      font-size: 0.94rem;
+      padding: 10px 24px;
+      font-size: 0.95rem;
+      min-height: 42px;
     }}
     button.primary:hover:not(:disabled) {{
       background: var(--accent-hover);
       border-color: var(--accent-hover);
     }}
     button:disabled {{
-      opacity: 0.55;
+      opacity: 0.5;
       cursor: not-allowed;
     }}
     .hidden-file {{
       display: none;
+    }}
+    details.disclosure {{
+      margin-top: 8px;
+    }}
+    details.disclosure.section-disclosure {{
+      margin-top: 16px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }}
+    details.disclosure summary {{
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--muted);
+      list-style: none;
+      padding: 2px 0;
+    }}
+    details.disclosure summary::-webkit-details-marker {{
+      display: none;
+    }}
+    details.disclosure summary:hover {{
+      color: var(--text);
+    }}
+    details.disclosure summary::before {{
+      content: "▸";
+      display: inline-block;
+      font-size: 0.78rem;
+      transition: transform 0.15s ease;
+    }}
+    details.disclosure[open] summary::before {{
+      transform: rotate(90deg);
+    }}
+    .disclosure-body {{
+      margin-top: 10px;
+      padding-left: 14px;
+      border-left: 1px solid var(--border);
+      font-size: 0.84rem;
+      color: var(--muted);
+    }}
+    .disclosure-body ol {{
+      margin: 0;
+      padding-left: 18px;
+    }}
+    .disclosure-body li + li {{
+      margin-top: 5px;
+    }}
+    .disclosure-body strong {{
+      color: var(--text);
+    }}
+    .disclosure-body code {{
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 4px;
+      color: var(--text);
+    }}
+    .cookie-warning {{
+      margin-top: 10px;
+      padding: 9px 11px;
+      border-radius: 6px;
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn);
+      font-size: 0.82rem;
+      line-height: 1.45;
+    }}
+    .actions {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 14px;
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }}
+    .submit-hint {{
+      font-size: 0.84rem;
+      color: var(--muted);
+      line-height: 1.35;
+    }}
+    .result-panel {{
+      margin-top: 18px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 22px;
+    }}
+    .result-header {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }}
+    h2 {{
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
     }}
     .state-badge {{
       display: inline-flex;
@@ -703,20 +738,25 @@ def render_html(token: str) -> str:
       gap: 6px;
       font-size: 0.78rem;
       font-weight: 600;
-      padding: 3px 8px;
-      border-radius: 4px;
+      padding: 3px 9px;
+      border-radius: 999px;
       border: 1px solid var(--border);
-      background: var(--surface-2);
+      background: var(--surface-subtle);
       color: var(--muted);
     }}
     .state-badge.running {{
-      border-color: var(--accent);
-      color: var(--accent);
+      border-color: var(--accent-link);
+      color: var(--accent-link);
     }}
     .state-badge.done {{
       background: var(--ok-bg);
       border-color: var(--ok-border);
       color: var(--ok);
+    }}
+    .state-badge.warn {{
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn);
     }}
     .state-badge.error {{
       background: var(--err-bg);
@@ -724,8 +764,8 @@ def render_html(token: str) -> str:
       color: var(--err);
     }}
     .spinner {{
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
       background: currentColor;
       display: none;
@@ -739,100 +779,127 @@ def render_html(token: str) -> str:
       50% {{ opacity: 0.25; }}
     }}
     .status-bar {{
-      padding: 10px 12px;
-      border-radius: 6px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      font-size: 0.88rem;
+      font-size: 0.92rem;
+      color: var(--text);
     }}
     .status-bar.error {{
-      background: var(--err-bg);
-      border-color: var(--err-border);
       color: var(--err);
+      font-weight: 500;
     }}
     .status-bar.done {{
-      background: var(--ok-bg);
-      border-color: var(--ok-border);
+      color: var(--ok);
+      font-weight: 500;
+    }}
+    .result-counts {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 0.88rem;
+      font-variant-numeric: tabular-nums;
+    }}
+    .count-item {{
+      display: inline-flex;
+      align-items: baseline;
+      gap: 5px;
+      color: var(--muted);
+    }}
+    .count-item strong {{
+      font-size: 1rem;
+      color: var(--text);
+    }}
+    .count-item.is-ok strong {{
       color: var(--ok);
     }}
-    .progress-grid {{
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 8px;
-      margin-top: 12px;
+    .count-item.is-err strong {{
+      color: var(--err);
     }}
-    @media (max-width: 440px) {{
-      .progress-grid {{
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }}
+    .failures-box {{
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 7px;
+      background: var(--err-bg);
+      border: 1px solid var(--err-border);
     }}
-    .stat-box {{
-      padding: 8px 10px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--surface-2);
+    .failures-title {{
+      margin: 0 0 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--err);
     }}
-    .stat-label {{
+    .failures-list {{
+      margin: 0;
+      padding-left: 18px;
+      font-size: 0.84rem;
+      color: var(--text);
+    }}
+    .failures-list li + li {{
+      margin-top: 6px;
+    }}
+    .failure-url {{
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      overflow-wrap: anywhere;
+    }}
+    .failure-reason {{
       display: block;
-      font-size: 0.75rem;
-      color: var(--muted);
-    }}
-    .stat-value {{
-      display: block;
-      font-size: 1.05rem;
-      font-weight: 700;
-      font-variant-numeric: tabular-nums;
+      color: var(--err);
       margin-top: 2px;
     }}
-    .log-section {{
-      margin-top: 14px;
-    }}
-    .log-header {{
+    .report-row {{
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 6px;
-    }}
-    .log-title {{
-      font-size: 0.82rem;
-      font-weight: 600;
-      color: var(--muted);
-    }}
-    pre {{
-      margin: 0;
-      padding: 12px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      max-height: 280px;
-      overflow: auto;
-      font-family: var(--font-mono);
-      font-size: 0.82rem;
-      line-height: 1.5;
-      white-space: pre-wrap;
-      word-break: break-word;
-      scrollbar-width: thin;
-      scrollbar-color: var(--border-strong) transparent;
-    }}
-    pre.summary-box {{
-      margin-top: 12px;
-      max-height: 180px;
-    }}
-    .empty-logs {{
+      gap: 8px 12px;
       margin-top: 14px;
-      padding: 18px 14px;
-      border: 1px dashed var(--border);
-      border-radius: 6px;
-      color: var(--muted);
-      font-size: 0.86rem;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
     }}
     .report-path {{
-      margin-top: 10px;
       font-family: var(--font-mono);
       font-size: 0.8rem;
       color: var(--muted);
-      word-break: break-all;
+      overflow-wrap: anywhere;
+      flex: 1 1 220px;
+    }}
+    pre {{
+      margin: 8px 0 0;
+      padding: 10px 12px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      max-height: 220px;
+      overflow: auto;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
+    }}
+    @media (max-width: 520px) {{
+      body {{
+        padding: 14px 12px 28px;
+      }}
+      .card, .result-panel {{
+        padding: 16px 14px;
+      }}
+      .input-group {{
+        flex-wrap: wrap;
+      }}
+      .input-group input {{
+        flex: 1 1 180px;
+      }}
+      .row {{
+        grid-template-columns: 1fr;
+      }}
+      button.primary {{
+        width: 100%;
+      }}
     }}
     @media (prefers-reduced-motion: reduce) {{
       *, *::before, *::after {{
@@ -845,128 +912,119 @@ def render_html(token: str) -> str:
 <body>
   <div class="page">
     <header class="page-header">
-      <div>
-        <div class="brand">
-          <h1>instagram-saver</h1>
-          <span class="host-tag">127.0.0.1</span>
-        </div>
-        <p class="subtitle">Cole os links do Instagram ou carregue um arquivo .txt para salvar mídias localmente.</p>
-      </div>
+      <h1>instagram-saver</h1>
+      <p class="subtitle">Cole os links dos seus posts ou reels para salvar no computador.</p>
     </header>
 
-    <main class="workbench">
-      <section class="panel" aria-labelledby="input-heading">
-        <div class="panel-header">
-          <h2 id="input-heading">Entrada</h2>
-        </div>
-
-        <form id="download-form">
-          <label for="links">Links do Instagram</label>
-          <p class="field-hint">Um link por linha (posts, reels, IGTV ou perfis). Linhas com # são ignoradas.</p>
-          <textarea id="links" placeholder="https://www.instagram.com/p/CODIGO/&#10;https://www.instagram.com/reel/CODIGO/"></textarea>
-
-          <div class="links-toolbar">
-            <button id="load-file-btn" type="button">Carregar arquivo .txt</button>
-            <input id="file-input" class="hidden-file" type="file" accept=".txt,text/plain">
-            <span id="link-counter" class="link-counter" aria-live="polite">Nenhum link informado</span>
+    <main>
+      <section class="card" aria-label="Configurar download">
+        <form id="download-form" novalidate>
+          <div class="field">
+            <div class="field-top">
+              <label for="links">Links do Instagram</label>
+              <button id="load-file-btn" class="text-btn" type="button">Carregar arquivo .txt</button>
+              <input id="file-input" class="hidden-file" type="file" accept=".txt,text/plain">
+            </div>
+            <textarea
+              id="links"
+              placeholder="Um link por linha, ex.:&#10;https://www.instagram.com/p/CODIGO/&#10;https://www.instagram.com/reel/CODIGO/"
+              aria-describedby="link-counter links-error"
+            ></textarea>
+            <div class="field-meta">
+              <span id="link-counter" class="link-counter" aria-live="polite">Nenhum link informado</span>
+            </div>
+            <p id="links-error" class="field-error" role="alert" aria-live="polite" hidden></p>
           </div>
 
-          <details id="advanced-options" class="panel-section">
-            <summary>Opções avançadas</summary>
-            <div class="details-body">
-              <div class="field">
-                <label for="output-dir">Pasta de saída</label>
-                <div class="input-group">
-                  <input id="output-dir" type="text" value="downloads">
-                  <button id="pick-folder-btn" type="button">Escolher pasta…</button>
-                </div>
-              </div>
-
-              <div class="field">
-                <label for="cookies">Caminho do cookies.txt (opcional)</label>
-                <div class="input-group">
-                  <input id="cookies" type="text" placeholder="Ex.: cookies.txt">
-                  <button id="pick-file-btn" type="button">Escolher arquivo…</button>
-                </div>
-              </div>
-
-              <div class="row">
-                <div class="field">
-                  <label for="sleep">Pausa entre downloads (s)</label>
-                  <input id="sleep" type="number" min="0" step="0.5" value="3.0">
-                </div>
-                <div class="field">
-                  <label for="retries">Tentativas extras</label>
-                  <input id="retries" type="number" min="0" step="1" value="2">
-                </div>
-              </div>
+          <div class="field">
+            <label for="output-dir">Onde salvar</label>
+            <div class="input-group">
+              <input id="output-dir" type="text" value="downloads" autocomplete="off" aria-describedby="output-error">
+              <button id="pick-folder-btn" type="button">Escolher pasta…</button>
             </div>
-          </details>
+            <p id="output-error" class="field-error" role="alert" aria-live="polite" hidden></p>
+            <p id="output-notice" class="field-notice" aria-live="polite" hidden></p>
+          </div>
 
-          <details id="cookies-guide" class="panel-section cookies-guide">
-            <summary>Como obter o cookies.txt</summary>
-            <div class="details-body">
-              <ol>
-                <li>Use uma conta <strong>SECUNDÁRIA</strong> do Instagram, nunca a principal (risco de bloqueio da conta).</li>
-                <li>No Chrome ou Edge, entre em <code>instagram.com</code> com essa conta.</li>
-                <li>Instale uma extensão open-source de exportação de cookies (ex.: &ldquo;Get cookies.txt LOCALLY&rdquo;); confira publicador e permissões antes de instalar.</li>
-                <li>Com a aba do <code>instagram.com</code> aberta, exporte em formato Netscape e salve como <code>cookies.txt</code> fora da pasta do projeto (ex.: Documentos).</li>
-                <li>Em <strong>Opções avançadas</strong>, clique em <strong>Escolher arquivo…</strong> e selecione o <code>cookies.txt</code>.</li>
-                <li>Se o download falhar com &ldquo;login required&rdquo;, exporte novamente (a sessão expira).</li>
-              </ol>
-              <div class="cookie-warning" role="note">
-                <strong>Aviso de segurança:</strong> o arquivo <code>cookies.txt</code> dá acesso à sessão logada. Não compartilhe, não envie por chat e não versione no git; apague ao terminar e revogue a sessão se vazar.
+          <div class="field">
+            <label for="cookies">Cookies <span class="label-optional">(opcional, para posts restritos)</span></label>
+            <div class="input-group">
+              <input id="cookies" type="text" placeholder="Ex.: cookies.txt" autocomplete="off" aria-describedby="cookies-error">
+              <button id="pick-file-btn" type="button">Escolher arquivo…</button>
+            </div>
+            <p id="cookies-error" class="field-error" role="alert" aria-live="polite" hidden></p>
+            <p id="cookies-notice" class="field-notice" aria-live="polite" hidden></p>
+
+            <details id="cookies-guide" class="disclosure">
+              <summary>Como obter o cookies.txt</summary>
+              <div class="disclosure-body">
+                <ol>
+                  <li>Use uma conta <strong>secundária</strong> do Instagram, nunca a principal.</li>
+                  <li>Entre em <code>instagram.com</code> no Chrome ou Edge com essa conta.</li>
+                  <li>Exporte os cookies no formato Netscape (ex.: extensão &ldquo;Get cookies.txt LOCALLY&rdquo;) e salve como <code>cookies.txt</code> fora da pasta do projeto.</li>
+                  <li>Clique em <strong>Escolher arquivo…</strong> acima e selecione o arquivo salvo.</li>
+                  <li>Se aparecer erro de login, exporte de novo porque a sessão expira.</li>
+                </ol>
+                <div class="cookie-warning" role="note">
+                  <strong>Atenção:</strong> o <code>cookies.txt</code> dá acesso à conta logada. Não compartilhe nem salve no git; apague quando terminar.
+                </div>
               </div>
+            </details>
+          </div>
+
+          <details id="advanced-options" class="disclosure section-disclosure">
+            <summary>Opções avançadas</summary>
+            <div class="disclosure-body">
+              <div class="row">
+                <div>
+                  <label for="sleep">Intervalo entre downloads (s)</label>
+                  <input id="sleep" type="number" min="0" step="0.5" value="3.0" aria-describedby="advanced-error">
+                </div>
+                <div>
+                  <label for="retries">Tentativas extras</label>
+                  <input id="retries" type="number" min="0" step="1" value="2" aria-describedby="advanced-error">
+                </div>
+              </div>
+              <p id="advanced-error" class="field-error" role="alert" aria-live="polite" hidden></p>
             </div>
           </details>
 
           <div class="actions">
-            <button id="submit-btn" class="primary" type="submit">Baixar</button>
+            <button id="submit-btn" class="primary" type="submit" disabled>Baixar</button>
+            <span id="submit-hint" class="submit-hint" aria-live="polite">Cole ao menos um link válido do Instagram para baixar.</span>
           </div>
         </form>
       </section>
 
-      <section class="panel" aria-labelledby="output-heading">
-        <div class="panel-header">
-          <h2 id="output-heading">Andamento e relatório</h2>
+      <section id="result-panel" class="result-panel" aria-labelledby="output-heading" hidden>
+        <div class="result-header">
+          <h2 id="output-heading">Andamento</h2>
           <span id="state-badge" class="state-badge"><span class="spinner" aria-hidden="true"></span><span id="state-badge-text">Ocioso</span></span>
         </div>
 
         <div id="status-bar" class="status-bar" role="status" aria-live="polite">Pronto para iniciar.</div>
 
-        <div id="progress-summary" class="progress-grid" hidden>
-          <div class="stat-box">
-            <span class="stat-label">Total</span>
-            <span id="stat-total" class="stat-value">0</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-label">OK</span>
-            <span id="stat-ok" class="stat-value">0</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-label">Pulados</span>
-            <span id="stat-skipped" class="stat-value">0</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-label">Falhas</span>
-            <span id="stat-failed" class="stat-value">0</span>
-          </div>
+        <div id="result-counts" class="result-counts" hidden>
+          <span class="count-item is-ok"><strong id="stat-ok">0</strong> <span id="label-ok">baixados</span></span>
+          <span class="count-item"><strong id="stat-skipped">0</strong> <span id="label-skipped">pulados</span></span>
+          <span class="count-item is-err"><strong id="stat-failed">0</strong> <span id="label-failed">falharam</span></span>
         </div>
 
-        <div id="empty-logs" class="empty-logs">
-          Nenhum download executado nesta sessão. Cole os links ao lado e clique em Baixar.
+        <div id="failures-box" class="failures-box" hidden>
+          <p class="failures-title">Links que não puderam ser baixados</p>
+          <ul id="failures-list" class="failures-list"></ul>
         </div>
 
-        <div id="log-section" class="log-section" hidden>
-          <div class="log-header">
-            <span class="log-title">Registro de execução</span>
-            <button id="copy-report-btn" type="button" hidden>Copiar relatório</button>
-          </div>
+        <div id="report-row" class="report-row" hidden>
+          <div id="report-path" class="report-path"></div>
+          <button id="copy-report-btn" type="button" hidden>Copiar relatório</button>
+        </div>
+
+        <details id="tech-details" class="disclosure section-disclosure" hidden>
+          <summary>Ver detalhes técnicos</summary>
+          <pre id="summary" hidden></pre>
           <pre id="logs"></pre>
-        </div>
-
-        <pre id="summary" class="summary-box" hidden></pre>
-        <div id="report-path" class="report-path" hidden></div>
+        </details>
       </section>
     </main>
   </div>
@@ -978,27 +1036,41 @@ def render_html(token: str) -> str:
     const loadFileBtn = document.getElementById("load-file-btn");
     const fileInput = document.getElementById("file-input");
     const linkCounter = document.getElementById("link-counter");
+    const linksError = document.getElementById("links-error");
     const outputEl = document.getElementById("output-dir");
+    const outputError = document.getElementById("output-error");
+    const outputNotice = document.getElementById("output-notice");
     const cookiesEl = document.getElementById("cookies");
+    const cookiesError = document.getElementById("cookies-error");
+    const cookiesNotice = document.getElementById("cookies-notice");
     const pickFolderBtn = document.getElementById("pick-folder-btn");
     const pickFileBtn = document.getElementById("pick-file-btn");
+    const advancedOptions = document.getElementById("advanced-options");
     const sleepEl = document.getElementById("sleep");
     const retriesEl = document.getElementById("retries");
+    const advancedError = document.getElementById("advanced-error");
     const submitBtn = document.getElementById("submit-btn");
+    const submitHint = document.getElementById("submit-hint");
+    const resultPanel = document.getElementById("result-panel");
+    const outputHeading = document.getElementById("output-heading");
     const stateBadge = document.getElementById("state-badge");
     const stateBadgeText = document.getElementById("state-badge-text");
     const statusBar = document.getElementById("status-bar");
-    const progressSummary = document.getElementById("progress-summary");
-    const statTotal = document.getElementById("stat-total");
+    const resultCounts = document.getElementById("result-counts");
     const statOk = document.getElementById("stat-ok");
     const statSkipped = document.getElementById("stat-skipped");
     const statFailed = document.getElementById("stat-failed");
-    const emptyLogs = document.getElementById("empty-logs");
-    const logSection = document.getElementById("log-section");
-    const logsEl = document.getElementById("logs");
-    const summaryEl = document.getElementById("summary");
+    const labelOk = document.getElementById("label-ok");
+    const labelSkipped = document.getElementById("label-skipped");
+    const labelFailed = document.getElementById("label-failed");
+    const failuresBox = document.getElementById("failures-box");
+    const failuresList = document.getElementById("failures-list");
+    const reportRow = document.getElementById("report-row");
     const reportPathEl = document.getElementById("report-path");
     const copyReportBtn = document.getElementById("copy-report-btn");
+    const techDetails = document.getElementById("tech-details");
+    const logsEl = document.getElementById("logs");
+    const summaryEl = document.getElementById("summary");
 
     const SHORTCODE_RE = /^[A-Za-z0-9_-]{{2,64}}$/;
     const USERNAME_RE = /^[A-Za-z0-9._]{{1,30}}$/;
@@ -1008,7 +1080,11 @@ def render_html(token: str) -> str:
       "p", "reel", "reels", "tv", "nametag", "challenge"
     ]);
 
+    const MAX_POLL_FAILURES = 3;
+
     let pollTimer = null;
+    let isRunning = false;
+    let consecutivePollFailures = 0;
 
     function isValidInstagramUrl(raw) {{
       try {{
@@ -1041,38 +1117,131 @@ def render_html(token: str) -> str:
       }}
     }}
 
-    function updateLinkCounter() {{
+    function setFieldError(inputEl, errorEl, message) {{
+      if (message) {{
+        errorEl.textContent = message;
+        errorEl.hidden = false;
+        if (inputEl) inputEl.setAttribute("aria-invalid", "true");
+      }} else {{
+        errorEl.textContent = "";
+        errorEl.hidden = true;
+        if (inputEl) inputEl.removeAttribute("aria-invalid");
+      }}
+    }}
+
+    function setFieldNotice(noticeEl, message) {{
+      if (message) {{
+        noticeEl.textContent = message;
+        noticeEl.hidden = false;
+      }} else {{
+        noticeEl.textContent = "";
+        noticeEl.hidden = true;
+      }}
+    }}
+
+    function clearAdvancedError() {{
+      setFieldError(sleepEl, advancedError, "");
+      retriesEl.removeAttribute("aria-invalid");
+    }}
+
+    function clearAllFieldErrors() {{
+      setFieldError(linksEl, linksError, "");
+      setFieldError(outputEl, outputError, "");
+      setFieldError(cookiesEl, cookiesError, "");
+      clearAdvancedError();
+    }}
+
+    function analyzeLinks() {{
       const lines = linksEl.value.split(/\\r?\\n/);
       let valid = 0;
-      let invalid = 0;
-      for (const line of lines) {{
-        const trimmed = line.trim();
+      const invalidLines = [];
+      for (let i = 0; i < lines.length; i += 1) {{
+        const trimmed = lines[i].trim();
         if (!trimmed || trimmed.startsWith("#")) continue;
         if (isValidInstagramUrl(trimmed)) {{
           valid += 1;
         }} else {{
-          invalid += 1;
+          invalidLines.push(i + 1);
         }}
       }}
-      if (valid === 0 && invalid === 0) {{
+      return {{ valid, invalid: invalidLines.length, invalidLines }};
+    }}
+
+    function updateSubmitState(analysis) {{
+      if (isRunning) {{
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Baixando…";
+        submitHint.textContent = "Aguarde o download atual terminar.";
+        return;
+      }}
+      submitBtn.textContent = "Baixar";
+      if (analysis.valid === 0 && analysis.invalid === 0) {{
+        submitBtn.disabled = true;
+        submitHint.textContent = "Cole ao menos um link válido do Instagram para baixar.";
+      }} else if (analysis.invalid > 0) {{
+        submitBtn.disabled = true;
+        submitHint.textContent =
+          analysis.invalid === 1
+            ? "Corrija ou remova o link inválido para liberar o download."
+            : "Corrija ou remova os links inválidos para liberar o download.";
+      }} else {{
+        submitBtn.disabled = false;
+        submitHint.textContent = "";
+      }}
+    }}
+
+    function updateLinkCounter() {{
+      const analysis = analyzeLinks();
+      if (analysis.valid === 0 && analysis.invalid === 0) {{
         linkCounter.textContent = "Nenhum link informado";
         linkCounter.className = "link-counter";
+        setFieldError(linksEl, linksError, "");
+        updateSubmitState(analysis);
         return;
       }}
       const parts = [];
-      if (valid > 0) parts.push(valid + (valid === 1 ? " link válido" : " links válidos"));
-      if (invalid > 0) parts.push(invalid + (invalid === 1 ? " inválido" : " inválidos"));
-      linkCounter.textContent = parts.join(", ");
-      if (invalid > 0 && valid === 0) {{
+      if (analysis.valid > 0) {{
+        parts.push(analysis.valid + (analysis.valid === 1 ? " link válido" : " links válidos"));
+      }}
+      if (analysis.invalid > 0) {{
+        parts.push(analysis.invalid + (analysis.invalid === 1 ? " inválido" : " inválidos"));
+      }}
+      linkCounter.textContent = parts.join(" · ");
+
+      if (analysis.invalid > 0 && analysis.valid === 0) {{
         linkCounter.className = "link-counter only-invalid";
-      }} else if (invalid > 0) {{
+      }} else if (analysis.invalid > 0) {{
         linkCounter.className = "link-counter has-invalid";
       }} else {{
         linkCounter.className = "link-counter has-valid";
       }}
+
+      if (analysis.invalid > 0) {{
+        const sample = analysis.invalidLines.slice(0, 3).join(", ");
+        const extra = analysis.invalidLines.length > 3 ? "…" : "";
+        const lineLabel = analysis.invalidLines.length === 1 ? "a linha " : "as linhas ";
+        setFieldError(
+          linksEl,
+          linksError,
+          "Use links completos começando com https://www.instagram.com/ (verifique " + lineLabel + sample + extra + ")."
+        );
+      }} else {{
+        setFieldError(linksEl, linksError, "");
+      }}
+      updateSubmitState(analysis);
     }}
 
     linksEl.addEventListener("input", updateLinkCounter);
+    outputEl.addEventListener("input", () => {{
+      setFieldError(outputEl, outputError, "");
+      setFieldNotice(outputNotice, "");
+    }});
+    cookiesEl.addEventListener("input", () => {{
+      setFieldError(cookiesEl, cookiesError, "");
+      setFieldNotice(cookiesNotice, "");
+    }});
+    sleepEl.addEventListener("input", clearAdvancedError);
+    retriesEl.addEventListener("input", clearAdvancedError);
 
     loadFileBtn.addEventListener("click", () => {{
       fileInput.click();
@@ -1090,10 +1259,11 @@ def render_html(token: str) -> str:
       fileInput.value = "";
     }});
 
-    async function openNativePicker(endpoint, targetInput, successText) {{
+    async function openNativePicker(endpoint, targetInput, errorEl, noticeEl, successText) {{
       pickFolderBtn.disabled = true;
       pickFileBtn.disabled = true;
-      setStatus("Abrindo seletor...", "");
+      setFieldError(targetInput, errorEl, "");
+      setFieldNotice(noticeEl, "Abrindo janela do sistema…");
       try {{
         const res = await fetch(endpoint, {{
           method: "POST",
@@ -1105,17 +1275,19 @@ def render_html(token: str) -> str:
         }});
         const data = await res.json();
         if (!res.ok) {{
-          setStatus(data.error || "Não foi possível abrir o seletor.", "error");
+          setFieldNotice(noticeEl, "");
+          setFieldError(targetInput, errorEl, data.error || "Não foi possível abrir o seletor.");
           return;
         }}
         if (data.path) {{
           targetInput.value = data.path;
-          setStatus(successText, "");
+          setFieldNotice(noticeEl, successText);
         }} else {{
-          setStatus("Seleção cancelada.", "");
+          setFieldNotice(noticeEl, "");
         }}
       }} catch (_err) {{
-        setStatus("Falha de conexão com o servidor local.", "error");
+        setFieldNotice(noticeEl, "");
+        setFieldError(targetInput, errorEl, "Não foi possível falar com o servidor local.");
       }} finally {{
         pickFolderBtn.disabled = false;
         pickFileBtn.disabled = false;
@@ -1123,11 +1295,11 @@ def render_html(token: str) -> str:
     }}
 
     pickFolderBtn.addEventListener("click", () => {{
-      openNativePicker("/api/pick-folder", outputEl, "Pasta de saída selecionada.");
+      openNativePicker("/api/pick-folder", outputEl, outputError, outputNotice, "Pasta selecionada.");
     }});
 
     pickFileBtn.addEventListener("click", () => {{
-      openNativePicker("/api/pick-file", cookiesEl, "Arquivo selecionado.");
+      openNativePicker("/api/pick-file", cookiesEl, cookiesError, cookiesNotice, "Arquivo selecionado.");
     }});
 
     function setBadge(state, label) {{
@@ -1140,13 +1312,144 @@ def render_html(token: str) -> str:
       statusBar.className = kind ? "status-bar " + kind : "status-bar";
     }}
 
-    function updateProgress(p) {{
+    function scrollToResultPanel() {{
+      const reduced =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      resultPanel.scrollIntoView({{
+        behavior: reduced ? "auto" : "smooth",
+        block: "start",
+      }});
+    }}
+
+    function humanizeReason(rawReason) {{
+      const reason = (rawReason || "").trim();
+      if (!reason) return "Não foi possível baixar este link.";
+      const lower = reason.toLowerCase();
+      if (
+        lower.includes("404") ||
+        lower.includes("notfounderror") ||
+        lower.includes("not found") ||
+        lower.includes("could not be found") ||
+        lower.includes("removed") ||
+        lower.includes("does not exist")
+      ) {{
+        return "Post não encontrado ou removido.";
+      }}
+      if (
+        lower.includes("429") ||
+        lower.includes("rate limit") ||
+        lower.includes("rate-limit") ||
+        lower.includes("too many") ||
+        lower.includes("please wait")
+      ) {{
+        return "Limite temporário do Instagram — aumente o intervalo em Opções avançadas e tente de novo.";
+      }}
+      if (
+        lower.includes("private") ||
+        lower.includes("privad") ||
+        lower.includes("follow this account")
+      ) {{
+        return "Perfil ou post privado — use um cookies.txt de uma conta com acesso.";
+      }}
+      if (
+        lower.includes("login") ||
+        lower.includes("log in") ||
+        lower.includes("logged-in") ||
+        lower.includes("auth") ||
+        lower.includes("cookies") ||
+        lower.includes("credentials")
+      ) {{
+        return "Precisa de login — informe o arquivo cookies.txt e tente novamente.";
+      }}
+      return reason;
+    }}
+
+    function extractFailures(data) {{
+      if (Array.isArray(data.failures) && data.failures.length > 0) {{
+        return data.failures;
+      }}
+      const parsed = [];
+      if (Array.isArray(data.logs)) {{
+        for (const line of data.logs) {{
+          if (typeof line !== "string" || !line.startsWith("[FALHOU] ")) continue;
+          const rest = line.slice("[FALHOU] ".length);
+          const openIdx = rest.indexOf(" (");
+          if (openIdx !== -1 && rest.endsWith(")")) {{
+            parsed.push({{
+              url: rest.slice(0, openIdx),
+              reason: rest.slice(openIdx + 2, -1),
+            }});
+          }} else {{
+            parsed.push({{ url: rest, reason: "" }});
+          }}
+        }}
+      }}
+      return parsed;
+    }}
+
+    function renderFailures(items) {{
+      while (failuresList.firstChild) {{
+        failuresList.removeChild(failuresList.firstChild);
+      }}
+      if (!items || items.length === 0) {{
+        failuresBox.hidden = true;
+        return;
+      }}
+      for (const item of items) {{
+        const li = document.createElement("li");
+        const urlSpan = document.createElement("span");
+        urlSpan.className = "failure-url";
+        urlSpan.textContent = item.url || "";
+        const reasonSpan = document.createElement("span");
+        reasonSpan.className = "failure-reason";
+        reasonSpan.textContent = humanizeReason(item.reason);
+        li.appendChild(urlSpan);
+        li.appendChild(reasonSpan);
+        failuresList.appendChild(li);
+      }}
+      failuresBox.hidden = false;
+    }}
+
+    function updateCounts(p) {{
       if (!p || typeof p.total !== "number") return;
-      progressSummary.hidden = false;
-      statTotal.textContent = String(p.total || 0);
-      statOk.textContent = String(p.ok || 0);
-      statSkipped.textContent = String(p.skipped || 0);
-      statFailed.textContent = String(p.failed || 0);
+      const ok = p.ok || 0;
+      const skipped = p.skipped || 0;
+      const failed = p.failed || 0;
+      statOk.textContent = String(ok);
+      statSkipped.textContent = String(skipped);
+      statFailed.textContent = String(failed);
+      labelOk.textContent = ok === 1 ? "baixado" : "baixados";
+      labelSkipped.textContent = skipped === 1 ? "pulado" : "pulados";
+      labelFailed.textContent = failed === 1 ? "falhou" : "falharam";
+      resultCounts.hidden = false;
+    }}
+
+    function routeApiErrorToField(message) {{
+      const lower = (message || "").toLowerCase();
+      if (lower.includes("cookie")) {{
+        setFieldError(cookiesEl, cookiesError, message);
+        cookiesEl.focus();
+        return true;
+      }}
+      if (lower.includes("output_dir") || lower.includes("pasta")) {{
+        setFieldError(outputEl, outputError, message);
+        outputEl.focus();
+        return true;
+      }}
+      if (lower.includes("sleep") || lower.includes("retries") || lower.includes("pausa") || lower.includes("tentativa")) {{
+        advancedOptions.open = true;
+        const target = lower.includes("retries") ? retriesEl : sleepEl;
+        setFieldError(target, advancedError, message);
+        target.focus();
+        return true;
+      }}
+      if (lower.includes("link") || lower.includes("url") || lower.includes("instagram")) {{
+        setFieldError(linksEl, linksError, message);
+        linksEl.focus();
+        return true;
+      }}
+      return false;
     }}
 
     function stopPolling() {{
@@ -1171,7 +1474,7 @@ def render_html(token: str) -> str:
           copyReportBtn.textContent = prev;
         }}, 1800);
       }} catch (_err) {{
-        setStatus("Não foi possível copiar para a área de transferência.", "error");
+        setStatus("Não foi possível copiar o relatório.", "error");
       }}
     }});
 
@@ -1183,83 +1486,146 @@ def render_html(token: str) -> str:
         }});
         const data = await res.json();
         if (!res.ok) {{
-          setStatus(data.error || "Erro ao consultar status.", "error");
-          setBadge("error", "Erro");
           stopPolling();
-          submitBtn.disabled = false;
+          isRunning = false;
+          consecutivePollFailures = 0;
+          updateSubmitState(analyzeLinks());
+          resultPanel.hidden = false;
+          outputHeading.textContent = "Resultado";
+          setBadge("error", "Erro");
+          setStatus(data.error || "Não foi possível consultar o andamento.", "error");
           return;
         }}
-
-        if (data.progress) {{
-          updateProgress(data.progress);
-        }}
+        consecutivePollFailures = 0;
 
         if (Array.isArray(data.logs) && data.logs.length > 0) {{
-          emptyLogs.hidden = true;
-          logSection.hidden = false;
+          techDetails.hidden = false;
           logsEl.textContent = data.logs.join("\\n");
           logsEl.scrollTop = logsEl.scrollHeight;
         }}
 
         if (data.status === "running") {{
           const p = data.progress || {{}};
-          setBadge("running", "Em andamento");
-          setStatus("Baixando " + (p.total || 0) + " link(s)...", "");
+          const total = p.total || 0;
+          outputHeading.textContent = "Andamento";
+          setBadge("running", "Baixando");
+          setStatus(
+            total === 1
+              ? "Baixando 1 link…"
+              : "Baixando " + total + " links…",
+            ""
+          );
         }} else if (data.status === "done") {{
           stopPolling();
-          submitBtn.disabled = false;
-          setBadge("done", "Concluído");
+          isRunning = false;
+          updateSubmitState(analyzeLinks());
+          outputHeading.textContent = "Resultado";
           const p = data.progress || {{}};
-          setStatus(
-            "Concluído: " + (p.ok || 0) + " ok, " + (p.skipped || 0) + " pulados, " + (p.failed || 0) + " falhas.",
-            "done"
-          );
+          updateCounts(p);
+          const failures = extractFailures(data);
+          renderFailures(failures);
+
+          const ok = p.ok || 0;
+          const skipped = p.skipped || 0;
+          const failed = p.failed || 0;
+          if (failed > 0 && ok === 0 && skipped === 0) {{
+            setBadge("error", "Com falhas");
+            setStatus("Nenhum link pôde ser baixado. Veja os motivos abaixo.", "error");
+          }} else if (failed > 0) {{
+            setBadge("warn", "Concluído com avisos");
+            setStatus("Download concluído, mas alguns links falharam.", "");
+          }} else {{
+            setBadge("done", "Concluído");
+            setStatus("Tudo pronto! Confira o resumo abaixo.", "done");
+          }}
+
           if (data.summary) {{
+            techDetails.hidden = false;
             summaryEl.hidden = false;
             summaryEl.textContent = data.summary;
           }}
           if (data.report_path) {{
-            reportPathEl.hidden = false;
-            reportPathEl.textContent = "Relatório salvo em: " + data.report_path;
+            reportRow.hidden = false;
+            reportPathEl.textContent = "Relatório: " + data.report_path;
+            copyReportBtn.hidden = false;
           }}
-          copyReportBtn.hidden = false;
         }} else if (data.status === "error") {{
           stopPolling();
-          submitBtn.disabled = false;
+          isRunning = false;
+          updateSubmitState(analyzeLinks());
+          outputHeading.textContent = "Resultado";
           setBadge("error", "Erro");
-          setStatus(data.error || "Erro durante o download.", "error");
-          copyReportBtn.hidden = logsEl.textContent === "";
+          setStatus(data.error || "Ocorreu um erro durante o download.", "error");
+          if (logsEl.textContent) {{
+            reportRow.hidden = false;
+            copyReportBtn.hidden = false;
+          }}
         }}
       }} catch (_err) {{
+        consecutivePollFailures += 1;
+        resultPanel.hidden = false;
+        if (consecutivePollFailures < MAX_POLL_FAILURES) {{
+          setBadge("warn", "Reconectando");
+          setStatus("Falha temporária ao consultar o servidor local. Tentando novamente…", "");
+          return;
+        }}
         stopPolling();
-        submitBtn.disabled = false;
+        isRunning = false;
+        consecutivePollFailures = 0;
+        updateSubmitState(analyzeLinks());
+        outputHeading.textContent = "Resultado";
         setBadge("error", "Erro");
-        setStatus("Falha de conexão com o servidor local.", "error");
+        setStatus("Conexão perdida com o servidor local.", "error");
       }}
     }}
 
     form.addEventListener("submit", async (event) => {{
       event.preventDefault();
+      clearAllFieldErrors();
+      const analysis = analyzeLinks();
+      if (analysis.valid === 0 || analysis.invalid > 0) {{
+        updateLinkCounter();
+        linksEl.focus();
+        return;
+      }}
+
+      const sleepVal = sleepEl.value === "" ? 3.0 : Number(sleepEl.value);
+      const retriesVal = retriesEl.value === "" ? 2 : Number(retriesEl.value);
+      if (!Number.isFinite(sleepVal) || sleepVal < 0) {{
+        advancedOptions.open = true;
+        setFieldError(sleepEl, advancedError, "O intervalo deve ser um número igual ou maior que zero.");
+        sleepEl.focus();
+        return;
+      }}
+      if (!Number.isInteger(retriesVal) || retriesVal < 0) {{
+        advancedOptions.open = true;
+        setFieldError(retriesEl, advancedError, "Tentativas extras deve ser um número inteiro igual ou maior que zero.");
+        retriesEl.focus();
+        return;
+      }}
+
       stopPolling();
-      emptyLogs.hidden = false;
-      logSection.hidden = true;
+      consecutivePollFailures = 0;
+      isRunning = true;
+      updateSubmitState(analysis);
+
       logsEl.textContent = "";
-      summaryEl.hidden = true;
       summaryEl.textContent = "";
-      reportPathEl.hidden = true;
+      summaryEl.hidden = true;
+      techDetails.hidden = true;
+      techDetails.open = false;
       reportPathEl.textContent = "";
+      reportRow.hidden = true;
       copyReportBtn.hidden = true;
-      progressSummary.hidden = true;
-      submitBtn.disabled = true;
-      setBadge("running", "Iniciando");
-      setStatus("Enviando requisição...", "");
+      resultCounts.hidden = true;
+      renderFailures([]);
 
       const payload = {{
         links: linksEl.value,
         output_dir: outputEl.value,
         cookies: cookiesEl.value,
-        sleep: sleepEl.value === "" ? 3.0 : Number(sleepEl.value),
-        retries: retriesEl.value === "" ? 2 : Number(retriesEl.value),
+        sleep: sleepVal,
+        retries: retriesVal,
       }};
 
       try {{
@@ -1273,21 +1639,40 @@ def render_html(token: str) -> str:
         }});
         const data = await res.json();
         if (!res.ok) {{
-          submitBtn.disabled = false;
-          setBadge("error", "Erro");
-          setStatus(data.error || "Erro na requisição.", "error");
+          isRunning = false;
+          updateSubmitState(analyzeLinks());
+          const msg = data.error || "Não foi possível iniciar o download.";
+          if (!routeApiErrorToField(msg)) {{
+            resultPanel.hidden = false;
+            outputHeading.textContent = "Resultado";
+            setBadge("error", "Erro");
+            setStatus(msg, "error");
+            scrollToResultPanel();
+          }}
           return;
         }}
-        setBadge("running", "Em andamento");
-        setStatus("Download iniciado...", "");
+        resultPanel.hidden = false;
+        outputHeading.textContent = "Andamento";
+        setBadge("running", "Baixando");
+        setStatus(
+          analysis.valid === 1 ? "Baixando 1 link…" : "Baixando " + analysis.valid + " links…",
+          ""
+        );
+        scrollToResultPanel();
         await pollStatus();
         pollTimer = setInterval(pollStatus, 1000);
       }} catch (_err) {{
-        submitBtn.disabled = false;
+        isRunning = false;
+        updateSubmitState(analyzeLinks());
+        resultPanel.hidden = false;
+        outputHeading.textContent = "Resultado";
         setBadge("error", "Erro");
-        setStatus("Não foi possível enviar a requisição.", "error");
+        setStatus("Não foi possível falar com o servidor local.", "error");
+        scrollToResultPanel();
       }}
     }});
+
+    updateLinkCounter();
   </script>
 </body>
 </html>
