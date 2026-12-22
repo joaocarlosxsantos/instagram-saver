@@ -159,6 +159,16 @@ class TestWebServerSecurityAndApi:
             ):
                 assert required_id in html_text, f"Ausente no HTML: {required_id}"
             assert "eval(" not in html_text
+            # Fluxo de coluna única: Onde salvar e Cookies visíveis antes de Opções avançadas
+            assert html_text.index('id="output-dir"') < html_text.index('id="advanced-options"')
+            assert html_text.index('id="cookies"') < html_text.index('id="advanced-options"')
+            # Botão primário inicia desabilitado e área de resultado começa oculta
+            assert 'id="submit-btn" class="primary" type="submit" disabled' in html_text
+            assert 'id="submit-hint"' in html_text
+            assert 'id="result-panel" class="result-panel" aria-labelledby="output-heading" hidden' in html_text
+            # Sem recurso externo (CDN/fontes)
+            assert "http://" not in html_text.split("<script>")[0]
+            assert "https://" not in html_text.split("placeholder=")[0]
         finally:
             server.shutdown()
             server.server_close()
@@ -340,7 +350,63 @@ class TestWebServerSecurityAndApi:
             data = json.loads(status_body.decode("utf-8"))
             assert data["status"] == "done"
             assert data["progress"]["ok"] == 1
+            assert data["failures"] == []
             assert Path(data["report_path"]).is_file()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_status_exposes_readable_failures(self, tmp_path: Path):
+        server, token, manager = create_server(port=0)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            out_dir = tmp_path / "web_out_fail"
+            headers = {
+                "Host": f"127.0.0.1:{port}",
+                "X-Token": token,
+                "Content-Type": "application/json",
+            }
+            payload = json.dumps(
+                {
+                    "links": "https://www.instagram.com/p/FAIL123/\n",
+                    "output_dir": str(out_dir),
+                    "sleep": 0,
+                    "retries": 0,
+                }
+            ).encode("utf-8")
+
+            with patch("instasaver.web.process_urls") as mock_process:
+                mock_process.return_value = [
+                    DownloadResult(
+                        url="https://www.instagram.com/p/FAIL123/",
+                        status="falhou",
+                        reason="login required",
+                    )
+                ]
+                status, _, _ = _request(
+                    port, "POST", "/api/start", body=payload, headers=headers
+                )
+                assert status == 202
+                manager.wait_current(timeout=5)
+
+            s_status, _, status_body = _request(
+                port,
+                "GET",
+                "/api/status",
+                headers={"Host": f"127.0.0.1:{port}", "X-Token": token},
+            )
+            assert s_status == 200
+            data = json.loads(status_body.decode("utf-8"))
+            assert data["status"] == "done"
+            assert data["progress"]["failed"] == 1
+            assert data["failures"] == [
+                {
+                    "url": "https://www.instagram.com/p/FAIL123/",
+                    "reason": "login required",
+                }
+            ]
         finally:
             server.shutdown()
             server.server_close()
