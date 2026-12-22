@@ -373,6 +373,8 @@ def render_html(token: str) -> str:
       --muted: #57534e;
       --accent: #b8284b;
       --accent-hover: #991f3d;
+      --accent-link: var(--accent);
+      --accent-link-hover: var(--accent-hover);
       --accent-text: #ffffff;
       --ok: #166534;
       --ok-bg: #ecfdf3;
@@ -397,6 +399,8 @@ def render_html(token: str) -> str:
         --muted: #a8a49c;
         --accent: #c82d53;
         --accent-hover: #ad2345;
+        --accent-link: #f47292;
+        --accent-link-hover: #f88ca7;
         --accent-text: #ffffff;
         --ok: #4ade80;
         --ok-bg: #0f2417;
@@ -594,7 +598,7 @@ def render_html(token: str) -> str:
     button.text-btn {{
       border: 0;
       background: transparent;
-      color: var(--accent);
+      color: var(--accent-link);
       padding: 2px 4px;
       font-size: 0.83rem;
       font-weight: 600;
@@ -602,7 +606,7 @@ def render_html(token: str) -> str:
       text-underline-offset: 3px;
     }}
     button.text-btn:hover:not(:disabled) {{
-      color: var(--accent-hover);
+      color: var(--accent-link-hover);
       background: transparent;
     }}
     button.primary {{
@@ -741,13 +745,18 @@ def render_html(token: str) -> str:
       color: var(--muted);
     }}
     .state-badge.running {{
-      border-color: var(--accent);
-      color: var(--accent);
+      border-color: var(--accent-link);
+      color: var(--accent-link);
     }}
     .state-badge.done {{
       background: var(--ok-bg);
       border-color: var(--ok-border);
       color: var(--ok);
+    }}
+    .state-badge.warn {{
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn);
     }}
     .state-badge.error {{
       background: var(--err-bg);
@@ -1071,8 +1080,11 @@ def render_html(token: str) -> str:
       "p", "reel", "reels", "tv", "nametag", "challenge"
     ]);
 
+    const MAX_POLL_FAILURES = 3;
+
     let pollTimer = null;
     let isRunning = false;
+    let consecutivePollFailures = 0;
 
     function isValidInstagramUrl(raw) {{
       try {{
@@ -1127,12 +1139,16 @@ def render_html(token: str) -> str:
       }}
     }}
 
+    function clearAdvancedError() {{
+      setFieldError(sleepEl, advancedError, "");
+      retriesEl.removeAttribute("aria-invalid");
+    }}
+
     function clearAllFieldErrors() {{
       setFieldError(linksEl, linksError, "");
       setFieldError(outputEl, outputError, "");
       setFieldError(cookiesEl, cookiesError, "");
-      setFieldError(sleepEl, advancedError, "");
-      retriesEl.removeAttribute("aria-invalid");
+      clearAdvancedError();
     }}
 
     function analyzeLinks() {{
@@ -1203,10 +1219,11 @@ def render_html(token: str) -> str:
       if (analysis.invalid > 0) {{
         const sample = analysis.invalidLines.slice(0, 3).join(", ");
         const extra = analysis.invalidLines.length > 3 ? "…" : "";
+        const lineLabel = analysis.invalidLines.length === 1 ? "a linha " : "as linhas ";
         setFieldError(
           linksEl,
           linksError,
-          "Use links completos começando com https://www.instagram.com/ (verifique a linha " + sample + extra + ")."
+          "Use links completos começando com https://www.instagram.com/ (verifique " + lineLabel + sample + extra + ")."
         );
       }} else {{
         setFieldError(linksEl, linksError, "");
@@ -1223,8 +1240,8 @@ def render_html(token: str) -> str:
       setFieldError(cookiesEl, cookiesError, "");
       setFieldNotice(cookiesNotice, "");
     }});
-    sleepEl.addEventListener("input", () => setFieldError(sleepEl, advancedError, ""));
-    retriesEl.addEventListener("input", () => setFieldError(retriesEl, advancedError, ""));
+    sleepEl.addEventListener("input", clearAdvancedError);
+    retriesEl.addEventListener("input", clearAdvancedError);
 
     loadFileBtn.addEventListener("click", () => {{
       fileInput.click();
@@ -1295,21 +1312,55 @@ def render_html(token: str) -> str:
       statusBar.className = kind ? "status-bar " + kind : "status-bar";
     }}
 
+    function scrollToResultPanel() {{
+      const reduced =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      resultPanel.scrollIntoView({{
+        behavior: reduced ? "auto" : "smooth",
+        block: "start",
+      }});
+    }}
+
     function humanizeReason(rawReason) {{
       const reason = (rawReason || "").trim();
       if (!reason) return "Não foi possível baixar este link.";
       const lower = reason.toLowerCase();
-      if (lower.includes("login") || lower.includes("auth") || lower.includes("cookies")) {{
-        return "Precisa de login — informe o arquivo cookies.txt e tente novamente.";
+      if (
+        lower.includes("404") ||
+        lower.includes("notfounderror") ||
+        lower.includes("not found") ||
+        lower.includes("could not be found") ||
+        lower.includes("removed") ||
+        lower.includes("does not exist")
+      ) {{
+        return "Post não encontrado ou removido.";
       }}
-      if (lower.includes("private") || lower.includes("privad")) {{
-        return "Perfil ou post privado — use um cookies.txt de uma conta com acesso.";
-      }}
-      if (lower.includes("429") || lower.includes("rate limit") || lower.includes("too many")) {{
+      if (
+        lower.includes("429") ||
+        lower.includes("rate limit") ||
+        lower.includes("rate-limit") ||
+        lower.includes("too many") ||
+        lower.includes("please wait")
+      ) {{
         return "Limite temporário do Instagram — aumente o intervalo em Opções avançadas e tente de novo.";
       }}
-      if (lower.includes("404") || lower.includes("not found") || lower.includes("removed")) {{
-        return "Post não encontrado ou removido.";
+      if (
+        lower.includes("private") ||
+        lower.includes("privad") ||
+        lower.includes("follow this account")
+      ) {{
+        return "Perfil ou post privado — use um cookies.txt de uma conta com acesso.";
+      }}
+      if (
+        lower.includes("login") ||
+        lower.includes("log in") ||
+        lower.includes("logged-in") ||
+        lower.includes("auth") ||
+        lower.includes("cookies") ||
+        lower.includes("credentials")
+      ) {{
+        return "Precisa de login — informe o arquivo cookies.txt e tente novamente.";
       }}
       return reason;
     }}
@@ -1437,12 +1488,15 @@ def render_html(token: str) -> str:
         if (!res.ok) {{
           stopPolling();
           isRunning = false;
+          consecutivePollFailures = 0;
           updateSubmitState(analyzeLinks());
           resultPanel.hidden = false;
+          outputHeading.textContent = "Resultado";
           setBadge("error", "Erro");
           setStatus(data.error || "Não foi possível consultar o andamento.", "error");
           return;
         }}
+        consecutivePollFailures = 0;
 
         if (Array.isArray(data.logs) && data.logs.length > 0) {{
           techDetails.hidden = false;
@@ -1478,7 +1532,7 @@ def render_html(token: str) -> str:
             setBadge("error", "Com falhas");
             setStatus("Nenhum link pôde ser baixado. Veja os motivos abaixo.", "error");
           }} else if (failed > 0) {{
-            setBadge("done", "Concluído com avisos");
+            setBadge("warn", "Concluído com avisos");
             setStatus("Download concluído, mas alguns links falharam.", "");
           }} else {{
             setBadge("done", "Concluído");
@@ -1508,10 +1562,18 @@ def render_html(token: str) -> str:
           }}
         }}
       }} catch (_err) {{
+        consecutivePollFailures += 1;
+        resultPanel.hidden = false;
+        if (consecutivePollFailures < MAX_POLL_FAILURES) {{
+          setBadge("warn", "Reconectando");
+          setStatus("Falha temporária ao consultar o servidor local. Tentando novamente…", "");
+          return;
+        }}
         stopPolling();
         isRunning = false;
+        consecutivePollFailures = 0;
         updateSubmitState(analyzeLinks());
-        resultPanel.hidden = false;
+        outputHeading.textContent = "Resultado";
         setBadge("error", "Erro");
         setStatus("Conexão perdida com o servidor local.", "error");
       }}
@@ -1543,6 +1605,7 @@ def render_html(token: str) -> str:
       }}
 
       stopPolling();
+      consecutivePollFailures = 0;
       isRunning = true;
       updateSubmitState(analysis);
 
@@ -1584,6 +1647,7 @@ def render_html(token: str) -> str:
             outputHeading.textContent = "Resultado";
             setBadge("error", "Erro");
             setStatus(msg, "error");
+            scrollToResultPanel();
           }}
           return;
         }}
@@ -1594,6 +1658,7 @@ def render_html(token: str) -> str:
           analysis.valid === 1 ? "Baixando 1 link…" : "Baixando " + analysis.valid + " links…",
           ""
         );
+        scrollToResultPanel();
         await pollStatus();
         pollTimer = setInterval(pollStatus, 1000);
       }} catch (_err) {{
@@ -1603,6 +1668,7 @@ def render_html(token: str) -> str:
         outputHeading.textContent = "Resultado";
         setBadge("error", "Erro");
         setStatus("Não foi possível falar com o servidor local.", "error");
+        scrollToResultPanel();
       }}
     }});
 
